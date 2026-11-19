@@ -25,6 +25,14 @@ public struct ShareSensorResponse {
 }
 
 public protocol RuuviCloud {
+    /// Opaque account-and-environment partition. Never contains a credential.
+    var historyCacheScope: String? { get }
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadHistoryPage(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage
+
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadGraph(_ query: CloudGraphQuery) async throws -> CloudGraphResponse
+
     @discardableResult
     func requestCode(email: String) -> Future<String?, RuuviCloudError>
 
@@ -277,5 +285,17 @@ public extension RuuviCloud {
     ) -> Future<URL, RuuviCloudError> {
         upload(imageData: imageData, mimeType: mimeType, lastUpdated: lastUpdated,
                progress: progress, isCurrentSelection: nil, for: macId)
+    }
+}
+
+public extension RuuviCloud {
+    var historyCacheScope: String? { nil }
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadHistoryPage(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+        throw CloudGraphError.unavailable
+    }
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadGraph(_ query: CloudGraphQuery) async throws -> CloudGraphResponse {
+        throw CloudGraphError.unavailable
     }
 }

@@ -33,6 +33,7 @@ class CardsGraphViewInteractor {
     private var ruuviTagSensorObservationToken: RuuviReactorToken?
     private var timer: Timer?
     private var sensors: [AnyRuuviTagSensor] = []
+    private var usesCloudGraph = false
 
     private let highDensityIntervalMinutes: Int = 15
     private let minimumDownsampleThreshold: Int = 1000
@@ -51,6 +52,10 @@ class CardsGraphViewInteractor {
 // MARK: - TagChartsInteractorInput
 
 extension CardsGraphViewInteractor: CardsGraphViewInteractorInput {
+    func historyPage(sensor: String, from: Date, to: Date, before: HistoryRecordCursor?) async throws -> HistoryRecordPage {
+        guard let reader = ruuviStorage as? HistoryRecordReader else { throw URLError(.unsupportedURL) }
+        return try await reader.historyPage(sensor, from: from, to: to, before: before, limit: 1500)
+    }
     func restartObservingTags() {
         ruuviTagSensorObservationToken?.invalidate()
         ruuviTagSensorObservationToken = ruuviReactor.observe { [weak self] change in
@@ -86,6 +91,7 @@ extension CardsGraphViewInteractor: CardsGraphViewInteractorInput {
         andSettings settings: SensorSettings?,
         syncFromCloud: Bool
     ) {
+        usesCloudGraph = false
         ruuviTagSensor = ruuviTag
         sensorSettings = settings
         lastMeasurement = nil
@@ -107,11 +113,23 @@ extension CardsGraphViewInteractor: CardsGraphViewInteractorInput {
         }
     }
 
+    func configureCloudGraph(withTag sensor: AnyRuuviTagSensor, settings: SensorSettings?) {
+        stopObservingRuuviTagsData()
+        usesCloudGraph = true
+        ruuviTagSensor = sensor
+        sensorSettings = settings
+        ruuviTagData.removeAll()
+        lastMeasurement = nil
+        lastMeasurementRecord = nil
+        fetchLast()
+    }
+
     func updateSensorSettings(settings: SensorSettings?) {
         sensorSettings = settings
     }
 
     func restartObservingData() {
+        guard !usesCloudGraph else { return }
         ruuviTagData.removeAll()
         fetchPoints { [weak self] in
             guard let self else { return }
@@ -208,7 +226,7 @@ extension CardsGraphViewInteractor: CardsGraphViewInteractorInput {
         var syncFrom = localSyncState.getGattSyncDate(for: sensorMacId)
         let historyLength = Calendar.autoupdatingCurrent.date(
             byAdding: .hour,
-            value: -settings.dataPruningOffsetHours,
+            value: -SensorHistoryRetention.localDays * 24,
             to: Date()
         )
         if syncFrom == nil {
@@ -305,7 +323,7 @@ extension CardsGraphViewInteractor {
 
     private func removeFirst() {
         let cutoff = RuuviHistoryWindow.start(
-            limitHours: settings.dataPruningOffsetHours,
+            limitHours: SensorHistoryRetention.localDays * 24,
             requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
         )
         let previousCount = ruuviTagData.count
@@ -359,7 +377,7 @@ extension CardsGraphViewInteractor {
             sSelf.lastMeasurement = last.measurement
             sSelf.lastMeasurementRecord = last
             let cutoff = RuuviHistoryWindow.start(
-                limitHours: sSelf.settings.dataPruningOffsetHours,
+                limitHours: SensorHistoryRetention.localDays * 24,
                 requestedHours: sSelf.settings.chartShowAll ? nil : sSelf.settings.chartDurationHours
             )
             if last.date >= cutoff {
@@ -420,7 +438,7 @@ extension CardsGraphViewInteractor {
         }
 
         let date = RuuviHistoryWindow.start(
-            limitHours: settings.dataPruningOffsetHours,
+            limitHours: SensorHistoryRetention.localDays * 24,
             requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
         )
         let op = ruuviStorage.read(
@@ -442,7 +460,7 @@ extension CardsGraphViewInteractor {
         }
 
         let date = RuuviHistoryWindow.start(
-            limitHours: settings.dataPruningOffsetHours,
+            limitHours: SensorHistoryRetention.localDays * 24,
             requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
         )
         let op = ruuviStorage.readDownsampled(

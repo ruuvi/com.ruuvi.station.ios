@@ -30,6 +30,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../RuuviOntology"),
+        .package(path: "../RuuviCloud"),
         .package(path: "../RuuviLocal"),
         .package(path: "../RuuviService"),
         .package(path: "../RuuviStorage"),
@@ -68,6 +69,7 @@ let package = Package(
                 "RuuviDaemon",
                 "RuuviNotifier",
                 "RuuviOntology",
+                "RuuviCloud",
             ]
         ),
         .target(
@@ -86,6 +88,11 @@ let package = Package(
                 "RuuviLocal",
                 "RuuviService",
             ]
+        ),
+        .testTarget(
+            name: "RuuviHistoryRetentionTests",
+            dependencies: ["RuuviCloud", "RuuviOntology", .product(name: "RuuviLocalUserDefaults", package: "RuuviLocal")],
+            path: "Tests/Retention"
         ),
         .testTarget(
             name: "RuuviDaemonTests",

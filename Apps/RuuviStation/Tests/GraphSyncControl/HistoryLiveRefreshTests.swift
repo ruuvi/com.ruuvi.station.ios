@@ -1,0 +1,236 @@
+import Foundation
+import XCTest
+import RuuviCloud
+
+// The hostless loader fixture has no app diagnostics, sensor services or live account.
+enum GraphInteractionDiagnostics { static func record(_ message: String) {} }
+
+@MainActor
+final class HistoryLiveRefreshTests: XCTestCase {
+    func testForegroundRefreshOnlyRequestsNewTailEvenAfterCacheEviction() async throws {
+        var now = Date()
+        let source = LiveRefreshSource()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var downloads = 0
+        var firstCompleted = false
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "synthetic-live" },
+            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0), changed: { _, _ in },
+            progress: { if $0 != nil { downloads += 1 } else if downloads > 0 { firstCompleted = true } }, failed: { error, _ in XCTFail("Unexpected \(error)") },
+            isVisible: { true }, clock: { now })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 730 * 24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
+        for _ in 0..<100 {
+            if firstCompleted { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let original = try XCTUnwrap(loader.viewport)
+        XCTAssertTrue(original.isLoaded(original.timeline.range))
+        let starts = downloads
+        // The foreground sensor observer republishes unchanged metadata. It must
+        // not restart a complete history stream or invalidate its refresh timer.
+        await source.reset()
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 730 * 24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let repeatedStart = await source.requests
+        XCTAssertTrue(repeatedStart.isEmpty)
+        XCTAssertEqual(downloads, starts)
+        var previousUntil = original.timeline.until
+        for _ in 0..<3 {
+            await source.reset()
+            now = now.addingTimeInterval(61)
+            loader.refresh(silent: true)
+            for _ in 0..<100 {
+                if loader.viewport?.timeline.until == Int64(now.timeIntervalSince1970) { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let requests = await source.requests
+            XCTAssertFalse(requests.isEmpty)
+            XCTAssertTrue(requests.allSatisfy { $0.since > previousUntil && $0.until <= Int64(now.timeIntervalSince1970) })
+            let updated = try XCTUnwrap(loader.viewport)
+            XCTAssertEqual(updated.timeline.until, Int64(now.timeIntervalSince1970))
+            XCTAssertTrue(updated.overview.samples(.temperature).contains { $0.timestamp <= previousUntil })
+            XCTAssertTrue(updated.overview.samples(.temperature).contains { $0.timestamp > previousUntil })
+            XCTAssertLessThanOrEqual(updated.overview.samples(.temperature).count, 400)
+            XCTAssertTrue(updated.overview.history?.statisticsPartial == true)
+            XCTAssertEqual(downloads, starts)
+            previousUntil = updated.timeline.until
+        }
+    }
+}
+
+private actor LiveRefreshSource {
+    var requests: [CloudHistoryPageQuery] = []
+    func reset() { requests = [] }
+    func load(_ query: CloudHistoryPageQuery) -> CloudHistoryPage {
+        requests.append(query)
+        let measurements = query.until > query.since ? [
+            CloudHistoryPage.Reading(timestamp: query.until, data: "00", rssi: nil),
+            CloudHistoryPage.Reading(timestamp: query.since, data: "00", rssi: nil)
+        ] : [CloudHistoryPage.Reading(timestamp: query.until, data: "00", rssi: nil)]
+        return CloudHistoryPage(sensor: query.sensor, measurements: measurements)
+    }
+}
+
+extension HistoryLiveRefreshTests {
+    func testThreeYearSensorNavigationAndRestartReuseArchiveThenOnlyRequestNewTail() async throws {
+        var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let duration: Int64 = 1096 * 86400
+        let origin = Int64(now.timeIntervalSince1970) - duration
+        let source = NavigationHistorySource(origin: origin)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var downloadStarts = 0
+        func makeLoader() -> PaginatedCloudGraphLoader {
+            PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "synthetic-navigation" },
+                cache: CloudHistoryPageCache(directory: root), changed: { _, _ in },
+                progress: { if $0 != nil { downloadStarts += 1 } }, failed: { error, _ in XCTFail("Unexpected \(error)") },
+                isVisible: { true }, clock: { now })
+        }
+        var loader = makeLoader()
+        defer { loader.stop(clear: true) }
+        func open(_ sensor: String, immediate: Bool = false) async throws {
+            let began = ProcessInfo.processInfo.systemUptime
+            loader.start(sensor: sensor, hours: 1096 * 24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
+            if immediate {
+                XCTAssertFalse(loader.viewport?.overview.samples(.temperature).isEmpty ?? true)
+                print("Synthetic three-year first plotted state from memory: \((ProcessInfo.processInfo.systemUptime - began) * 1000)ms")
+            }
+            for _ in 0..<1500 {
+                if let viewport = loader.viewport, !viewport.historyLoading, viewport.overview.history?.counts[.temperature] != nil { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let viewport = try XCTUnwrap(loader.viewport)
+            XCTAssertFalse(viewport.historyLoading)
+            XCTAssertEqual(viewport.overview.history?.counts[.temperature], Int(duration / 900 + 1))
+        }
+        try await open("AA:BB:CC:DD:EE:01")
+        try await open("AA:BB:CC:DD:EE:02")
+        await source.reset()
+        let initialStarts = downloadStarts
+        let began = ProcessInfo.processInfo.systemUptime
+        try await open("AA:BB:CC:DD:EE:01", immediate: true)
+        let warm = await source.requests
+        XCTAssertTrue(warm.isEmpty)
+        XCTAssertEqual(downloadStarts, initialStarts)
+        print("Synthetic three-year A/B/A archive reopen: \((ProcessInfo.processInfo.systemUptime - began) * 1000)ms; readings=\(duration / 900 + 1); HTTP=0")
+        loader.stop(clear: true); loader = makeLoader()
+        try await open("AA:BB:CC:DD:EE:01")
+        let restarted = await source.requests
+        XCTAssertTrue(restarted.isEmpty)
+        loader.stop(clear: true)
+        let synced = Int64(now.timeIntervalSince1970)
+        now = now.addingTimeInterval(2 * 86400) // Old dense pages must survive becoming historical.
+        try await open("AA:BB:CC:DD:EE:01")
+        let delta = await source.requests
+        XCTAssertFalse(delta.isEmpty)
+        XCTAssertTrue(delta.allSatisfy { $0.since > synced })
+        loader.stop(clear: true); await source.reset()
+        try await open("AA:BB:CC:DD:EE:01")
+        let repeated = await source.requests
+        XCTAssertTrue(repeated.isEmpty)
+        var exported = 0
+        let until = Int64(now.timeIntervalSince1970)
+        try await CloudHistoryPageReader.read(query: .init(sensors: ["AA:BB:CC:DD:EE:01"], since: until - duration, until: until),
+            scope: "synthetic-navigation", cache: .init(directory: root), now: now, refresh: .init(now: now),
+            load: { await source.load($0) }, consume: { page, _ in exported += page.measurements.count })
+        XCTAssertEqual(exported, Int(duration / 900 + 1))
+        let exportRequests = await source.requests
+        XCTAssertTrue(exportRequests.isEmpty)
+    }
+}
+
+private actor NavigationHistorySource {
+    let origin: Int64
+    let spacing: Int64
+    var requests: [CloudHistoryPageQuery] = []
+    init(origin: Int64, spacing: Int64 = 900) { self.origin = origin; self.spacing = spacing }
+    func reset() { requests = [] }
+    func load(_ query: CloudHistoryPageQuery) async -> CloudHistoryPage {
+        requests.append(query)
+        try? await Task.sleep(nanoseconds: 2_000_000)
+        let last = origin + (query.until - origin) / spacing * spacing
+        let rows = stride(from: last, through: query.since, by: -Int(spacing)).prefix(1500).map {
+            CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: nil)
+        }
+        return CloudHistoryPage(sensor: query.sensor, measurements: Array(rows))
+    }
+}
+
+
+extension HistoryLiveRefreshTests {
+    func testTenDayMemoryAndDiskPreviewAppearBeforeRawReplayAndStayUntilReady() async throws {
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let source = NavigationHistorySource(origin: Int64(now.timeIntervalSince1970) - 10 * 86400, spacing: 60)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var gate: HistoryPreviewGate?
+        var cache = CloudHistoryPageCache(directory: root)
+        var emitted: [CloudGraphViewport] = []
+        func makeLoader() -> PaginatedCloudGraphLoader {
+            PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "preview-synthetic" }, cache: cache,
+                changed: { viewport, _ in emitted.append(viewport) }, progress: { _ in },
+                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+        }
+        var loader = makeLoader()
+        defer { loader.stop(clear: true) }
+        func start(_ sensor: String, revision: String = "v1") {
+            loader.start(sensor: sensor, hours: 240, metrics: [.temperature], revision: revision,
+                local: { _, _ in
+                    if let gate { try await gate.wait() }
+                    return CloudHistoryLocalMerger.Page(readings: [], next: nil)
+                }, decode: { row, _ in [.temperature: Double(row.timestamp % 50)] })
+        }
+        func finish() async throws {
+            for _ in 0..<1000 {
+                if loader.viewport?.historyLoading == false { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("History did not complete")
+        }
+        start("AA:BB:CC:DD:EE:01"); try await finish()
+        let expected = try XCTUnwrap(loader.viewport?.overview)
+        XCTAssertEqual(expected.history?.counts[.temperature], 14_401)
+        start("AA:BB:CC:DD:EE:02"); try await finish()
+        await source.reset(); gate = HistoryPreviewGate(); emitted.removeAll()
+        let began = ProcessInfo.processInfo.systemUptime
+        start("AA:BB:CC:DD:EE:01")
+        let warm = (ProcessInfo.processInfo.systemUptime - began) * 1000
+        XCTAssertEqual(loader.viewport?.overview.samples(.temperature).map(\.value), expected.samples(.temperature).map(\.value))
+        XCTAssertTrue(loader.viewport?.overview.history?.statisticsPartial == true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(emitted.allSatisfy { $0.overview.samples(.temperature).count == expected.samples(.temperature).count })
+        var requests = await source.requests
+        XCTAssertTrue(requests.isEmpty)
+        await gate?.release(); try await finish(); loader.stop(clear: true)
+        cache = CloudHistoryPageCache(directory: root); loader = makeLoader()
+        gate = HistoryPreviewGate(); emitted.removeAll()
+        let coldStart = ProcessInfo.processInfo.systemUptime
+        start("AA:BB:CC:DD:EE:01")
+        for _ in 0..<500 {
+            if loader.viewport?.overview.samples(.temperature).isEmpty == false { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let cold = (ProcessInfo.processInfo.systemUptime - coldStart) * 1000
+        XCTAssertEqual(loader.viewport?.overview.samples(.temperature).map(\.value), expected.samples(.temperature).map(\.value))
+        XCTAssertTrue(loader.viewport?.historyLoading == true)
+        let released = await gate?.released
+        XCTAssertFalse(released ?? true)
+        requests = await source.requests; XCTAssertTrue(requests.isEmpty)
+        await gate?.release(); try await finish()
+        XCTAssertEqual(loader.viewport?.overview.history?.totals[.temperature]?.mean, expected.history?.totals[.temperature]?.mean)
+        print("Synthetic ten-day first plotted state: memory=\(warm)ms disk=\(cold)ms; readings=14401; raw replay blocked")
+        gate = HistoryPreviewGate()
+        start("AA:BB:CC:DD:EE:01", revision: "changed-calibration")
+        XCTAssertTrue(loader.viewport?.overview.samples(.temperature).isEmpty ?? false)
+        await gate?.release(); try await finish()
+    }
+}
+
+private actor HistoryPreviewGate {
+    private(set) var released = false
+    func release() { released = true }
+    func wait() async throws {
+        while !released { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+}

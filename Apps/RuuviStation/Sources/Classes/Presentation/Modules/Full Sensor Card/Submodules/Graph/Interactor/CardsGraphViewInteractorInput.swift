@@ -6,11 +6,13 @@ import RuuviOntology
 protocol CardsGraphViewInteractorInput: AnyObject {
     var ruuviTagData: [RuuviMeasurement] { get }
     var lastMeasurement: RuuviMeasurement? { get }
+    func historyPage(sensor: String, from: Date, to: Date, before: HistoryRecordCursor?) async throws -> HistoryRecordPage
     func configure(
         withTag ruuviTag: AnyRuuviTagSensor,
         andSettings settings: SensorSettings?,
         syncFromCloud: Bool
     )
+    func configureCloudGraph(withTag sensor: AnyRuuviTagSensor, settings: SensorSettings?)
     func updateSensorSettings(settings: SensorSettings?)
     func restartObservingTags()
     func stopObservingTags()
@@ -31,4 +33,13 @@ protocol CardsGraphViewInteractorInput: AnyObject {
     func setHasLoggedFirstAutoSyncGattHistoryForRuuviAir(_ logged: Bool)
     func deleteAllRecords(for sensor: RuuviTagSensor) -> Future<Void, RUError>
     func updateChartShowMinMaxAvgSetting(with show: Bool)
+}
+
+extension CardsGraphViewInteractorInput {
+    func historyPage(sensor: String, from: Date, to: Date, before: HistoryRecordCursor?) async throws -> HistoryRecordPage {
+        HistoryRecordPage(records: [], next: nil)
+    }
+    func configureCloudGraph(withTag sensor: AnyRuuviTagSensor, settings: SensorSettings?) {
+        configure(withTag: sensor, andSettings: settings, syncFromCloud: false)
+    }
 }

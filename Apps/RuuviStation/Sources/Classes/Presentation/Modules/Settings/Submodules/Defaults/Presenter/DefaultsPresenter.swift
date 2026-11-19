@@ -84,6 +84,8 @@ extension DefaultsPresenter {
             buildMarketingConsentPromptInterval(),
             buildShowDashboardSensorSearch(),
             buildMeasurementStaleTimeout(),
+            buildCloudHistoryAggregation(),
+            buildUseHistoryDurationPresets(),
         ]
     }
 
@@ -616,6 +618,30 @@ extension DefaultsPresenter {
                 .getBool(from: bool)
         }
 
+        return viewModel
+    }
+
+    private func buildCloudHistoryAggregation() -> DefaultsViewModel {
+        let viewModel = DefaultsViewModel()
+        viewModel.title = "Enable longer history"
+        viewModel.boolean.value = flags.cloudHistoryAggregation
+        viewModel.hideStatusLabel.value = !settings.showSwitchStatusLabel
+        viewModel.type.value = .switcher
+        bind(viewModel.boolean, fire: false) { observer, value in
+            observer.flags.cloudHistoryAggregation = GlobalHelpers.getBool(from: value)
+        }
+        return viewModel
+    }
+
+    private func buildUseHistoryDurationPresets() -> DefaultsViewModel {
+        let viewModel = DefaultsViewModel()
+        viewModel.title = "Use preset history durations"
+        viewModel.boolean.value = flags.useHistoryDurationPresets
+        viewModel.hideStatusLabel.value = !settings.showSwitchStatusLabel
+        viewModel.type.value = .switcher
+        bind(viewModel.boolean, fire: false) { observer, value in
+            observer.flags.useHistoryDurationPresets = GlobalHelpers.getBool(from: value)
+        }
         return viewModel
     }
 

@@ -5,6 +5,7 @@ import RuuviPersistence
 
 final class RuuviStorageCoordinator: RuuviStorage {
     private let sqlite: RuuviPersistence
+    var historyRecordReader: HistoryRecordReader? { sqlite as? HistoryRecordReader }
 
     init(sqlite: RuuviPersistence) {
         self.sqlite = sqlite

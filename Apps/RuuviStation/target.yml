@@ -234,7 +234,75 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/station.app/station"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  station.graphTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Unit/Graph
+    dependencies:
+      - target: RuuviUser
+        embed: false
+      - package: GRDB
+      - target: RuuviContext
+        embed: false
+      - target: RuuviPersistence
+        embed: false
+      - target: station
+      - target: RuuviCloud
+        embed: false
+      - target: RuuviLocal
+        embed: false
+      - target: RuuviOntology
+        embed: false
+      - target: RuuviService
+        embed: false
+      - package: DGCharts
+      - package: Humidity
+      - package: Swinject
+      - package: BTKit
+      - package: Future
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/station.app/station"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  RuuviGraphSyncControlTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/GraphSyncControl
+      - path: Sources/
+        name: Station
+        includes:
+          - Classes/Presentation/Modules/Full Sensor Card/Submodules/Graph/RuuviGraphSyncButton.swift
+          - Classes/Presentation/Modules/Full Sensor Card/Submodules/Graph/RuuviHistoryStatisticsLabel.swift
+          - Classes/Presentation/Modules/Full Sensor Card/Submodules/Graph/PaginatedCloudGraphLoader.swift
+          - Extensions/Classess/RuuviContextMenuButton.swift
+          - Extensions/UIView+Layout.swift
+          - Extensions/UIView+Init.swift
+    dependencies:
+      - target: RuuviLocalization
+      - target: RuuviCloud
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
+  RuuviGraphSyncControlTests:
+    build:
+      targets:
+        RuuviGraphSyncControlTests: all
+    test:
+      targets:
+        - RuuviGraphSyncControlTests
+  station.graphTests:
+    build:
+      targets:
+        station.graphTests: all
+    test:
+      targets:
+        - station.graphTests
   station:
     build:
       targets:

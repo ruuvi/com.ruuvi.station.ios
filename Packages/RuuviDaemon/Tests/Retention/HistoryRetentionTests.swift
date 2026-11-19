@@ -1,0 +1,76 @@
+import Foundation
+import RuuviOntology
+import RuuviCloud
+#if canImport(RuuviLocalUserDefaults)
+@testable import RuuviLocalUserDefaults
+#else
+@testable import RuuviLocal
+#endif
+import XCTest
+
+@available(iOS 15.0, macOS 12.0, *)
+final class HistoryRetentionTests: XCTestCase {
+    func testLocalFreeOwnerPlanAndUnknownRetention() {
+        XCTAssertEqual(SensorHistoryRetention.days(isCloud: false, maxHistoryDays: 1096), 10)
+        XCTAssertEqual(SensorHistoryRetention.days(isCloud: true, maxHistoryDays: 0), 10)
+        XCTAssertNil(SensorHistoryRetention.days(isCloud: true, maxHistoryDays: nil))
+        XCTAssertNil(SensorHistoryRetention.days(isCloud: true, maxHistoryDays: -1))
+        for days in [92, 731, 1096] {
+            XCTAssertEqual(SensorHistoryRetention.days(isCloud: true, maxHistoryDays: days), days)
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(SensorHistoryRetention.cutoff(isCloud: false, maxHistoryDays: nil, now: now), now.addingTimeInterval(-10 * 86400))
+    }
+
+    func testTenDayDefaultPreservesExplicitAllAndDuration() {
+        let defaults = UserDefaults.standard
+        let keys = ["SettingsUserDefaults.chartShowAll", "SettingsUserDegaults.chartDurationHours"]
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in saved {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        keys.forEach(defaults.removeObject(forKey:))
+        let settings = RuuviLocalSettingsUserDefaults()
+        XCTAssertFalse(settings.chartShowAll)
+        XCTAssertEqual(settings.chartDurationHours, 240)
+        settings.chartShowAll = true
+        settings.chartDurationHours = 72
+        let reopened = RuuviLocalSettingsUserDefaults()
+        XCTAssertTrue(reopened.chartShowAll)
+        XCTAssertEqual(reopened.chartDurationHours, 72)
+    }
+
+    func testCachePruningTrimsRowsPreparedValuesAndCoverageAcrossSessions() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = CloudHistoryPageCache(directory: directory)
+        let sensor = "AA:BB:CC:DD:EE:FF"
+        let other = "11:22:33:DD:EE:FF"
+        let rows = stride(from: Int64(1000), through: 600, by: -100).map { CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: nil) }
+        for scope in ["a", "b"] {
+            let query = try CloudHistoryPageQuery(sensor: sensor, since: 0, until: 1000, mode: .sparse)
+            try await cache.save(.init(sensor: sensor, measurements: rows), query: query, covered: 0...1000,
+                                 scope: scope, decoderKey: "v1", values: rows.map { ["temperature": Double($0.timestamp)] })
+        }
+        try await cache.save(.init(sensor: other, measurements: rows), query: .init(sensor: other, since: 0, until: 1000, mode: .sparse),
+                             covered: 0...1000, scope: "a")
+        try await cache.prune(sensor: sensor, before: 900)
+        let reopened = CloudHistoryPageCache(directory: directory)
+        for scope in ["a", "b"] {
+            let entries = try await reopened.candidates(scope: scope, sensor: sensor)
+            let entry = try XCTUnwrap(entries.first)
+            XCTAssertEqual(entries.count, 1)
+            XCTAssertEqual(entry.range, 900...1000)
+            let page = try await reopened.read(entry, sensor: sensor)
+            XCTAssertEqual(page?.page.measurements.map(\.timestamp), [1000, 900])
+            XCTAssertEqual(page?.values?.compactMap { $0["temperature"] }, [1000, 900])
+        }
+        try await reopened.prune(sensor: sensor, before: 1001)
+        let pruned = try await reopened.candidates(scope: "a", sensor: sensor)
+        let untouched = try await reopened.candidates(scope: "a", sensor: other)
+        XCTAssertTrue(pruned.isEmpty)
+        XCTAssertEqual(untouched.first?.lower, 0)
+    }
+}
