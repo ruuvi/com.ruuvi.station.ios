@@ -21,8 +21,15 @@ public final class DataPruningOperationsManager {
 
     public func ruuviTagPruningOperations() -> Future<[Operation], RuuviDaemonError> {
         let promise = Promise<[Operation], RuuviDaemonError>()
-        // Keep archived history in the database. Visibility limits belong to readers.
-        promise.succeed(value: [])
+        ruuviStorage.readAll().on(success: { [weak self] sensors in
+            guard let self else { promise.succeed(value: []); return }
+            let operations = sensors.map {
+                RuuviTagDataPruningOperation(id: $0.id, ruuviPool: self.ruuviPool, storage: self.ruuviStorage)
+            }
+            promise.succeed(value: operations)
+        }, failure: { error in
+            promise.fail(error: .ruuviStorage(error))
+        })
         return promise.future
     }
 }

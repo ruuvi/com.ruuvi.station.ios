@@ -565,7 +565,7 @@ final class RuuviLocalSettingsUserDefaults: RuuviLocalSettings {
         }
     }
 
-    @UserDefault("SettingsUserDefaults.chartShowAll", defaultValue: true)
+    @UserDefault("SettingsUserDefaults.chartShowAll", defaultValue: false)
     var chartShowAll: Bool
 
     @UserDefault("SettingsUserDefaults.experimentalFeaturesEnabled", defaultValue: false)

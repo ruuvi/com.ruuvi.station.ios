@@ -56,12 +56,18 @@ class SQLiteGRDBDatabase: GRDBDatabase {
 }
 
 extension SQLiteGRDBDatabase {
+    static func installHistoryReadIndexes(in db: Database) throws {
+        try db.execute(sql: "CREATE INDEX IF NOT EXISTS history_mac_date ON ruuvi_tag_sensor_records(mac, date)")
+        try db.execute(sql: "CREATE INDEX IF NOT EXISTS history_luid_date ON ruuvi_tag_sensor_records(luid, date)")
+    }
+
     func migrateIfNeeded() {
         do {
             try migrate(dbPool: dbPool)
         } catch {
-            recreate()
-            try! migrate(dbPool: dbPool)
+            // A failed migration (including disk-full index creation) must not
+            // erase the user's measurements. Leave the database intact for recovery.
+            preconditionFailure("Database migration failed; existing measurements have been preserved.")
         }
     }
 
@@ -378,6 +384,10 @@ extension SQLiteGRDBDatabase {
         migrator.registerMigration("Create RuuviUserSettingSQLite table") { db in
             guard try db.tableExists(RuuviUserSettingSQLite.databaseTableName) == false else { return }
             try RuuviUserSettingSQLite.createTable(in: db)
+        }
+
+        migrator.registerMigration("Add bounded history read indexes") { db in
+            try Self.installHistoryReadIndexes(in: db)
         }
 
         try migrator.migrate(dbPool)

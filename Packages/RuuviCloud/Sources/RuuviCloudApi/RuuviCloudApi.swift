@@ -6,6 +6,13 @@ import RuuviOntology
 
 /// https://docs.ruuvi.com/communication/ruuvi-network/backends/serverless/user-api
 public protocol RuuviCloudApi {
+    var historyCacheEnvironment: String? { get }
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadHistoryPage(_ query: CloudHistoryPageQuery, authorization: String) async throws -> CloudHistoryPage
+
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadGraph(_ query: CloudGraphQuery, authorization: String) async throws -> CloudGraphResponse
+
     func register(
         _ requestModel: RuuviCloudApiRegisterRequest
     ) -> Future<RuuviCloudApiRegisterResponse, RuuviCloudApiError>
@@ -137,4 +144,17 @@ public protocol RuuviCloudApi {
 
 public protocol RuuviCloudApiFactory {
     func create(baseUrl: URL) -> RuuviCloudApi
+}
+
+public extension RuuviCloudApi {
+    var historyCacheEnvironment: String? { nil }
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadHistoryPage(_ query: CloudHistoryPageQuery, authorization: String) async throws -> CloudHistoryPage {
+        throw CloudGraphError.unavailable
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    func loadGraph(_ query: CloudGraphQuery, authorization: String) async throws -> CloudGraphResponse {
+        throw CloudGraphError.unavailable
+    }
 }

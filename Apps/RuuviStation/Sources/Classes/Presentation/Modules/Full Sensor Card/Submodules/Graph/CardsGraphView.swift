@@ -1,5 +1,6 @@
 // swiftlint:disable file_length
 import DGCharts
+import RuuviCloud
 import RuuviLocal
 import RuuviLocalization
 import RuuviOntology
@@ -100,8 +101,8 @@ class CardsGraphView: UIView {
         return stack
     }()
 
-    private lazy var chartMinMaxAvgLabel: UILabel = {
-        let label = UILabel()
+    private lazy var chartMinMaxAvgLabel: RuuviHistoryStatisticsLabel = {
+        let label = RuuviHistoryStatisticsLabel()
         label.textColor = .white
         label.font = UIFont.ruuviCaption1()
         label.lineBreakMode = .byTruncatingTail
@@ -233,6 +234,7 @@ extension CardsGraphView {
     }
 
     func clearChartData() {
+        chartMinMaxAvgLabel.resetHistory()
         chartView.clearChartData()
     }
 
@@ -287,13 +289,15 @@ extension CardsGraphView {
             type: type,
             measurementService: measurementService
         )
-        setChartStat(
-            min: minValue,
-            max: maxValue,
-            avg: avgValue,
-            type: type,
-            measurementService: measurementService
-        )
+        if !chartMinMaxAvgLabel.isShowingHistory {
+            setChartStat(
+                min: minValue,
+                max: maxValue,
+                avg: avgValue,
+                type: type,
+                measurementService: measurementService
+            )
+        }
     }
 
     func setChartLabel(
@@ -312,6 +316,15 @@ extension CardsGraphView {
         )
     }
 
+    func setHistoryChartStat(_ display: CloudHistoryStatisticsDisplay, sensor: String,
+                             type: MeasurementType, measurementService: RuuviServiceMeasurement) {
+        let values = display.values.map {
+            createMeasurementStrings(type: type, min: $0.min, max: $0.max, avg: $0.mean, measurementService: measurementService)
+        }
+        let empty = RuuviLocalization.chartMinMaxAvg("—", "—", "—")
+        chartMinMaxAvgLabel.render(values, empty: empty, phase: display.phase, sensor: sensor)
+    }
+
     func setChartStat(
         min: Double?,
         max: Double?,
@@ -326,6 +339,7 @@ extension CardsGraphView {
             avg: avg,
             measurementService: measurementService
         )
+        chartMinMaxAvgLabel.resetHistory()
         chartMinMaxAvgLabel.text = measurement
     }
 
