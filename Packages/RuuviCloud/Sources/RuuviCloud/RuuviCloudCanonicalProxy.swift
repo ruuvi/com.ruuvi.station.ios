@@ -18,6 +18,25 @@ public final class RuuviCloudCanonicalProxy: RuuviCloud {
         self.localIDs = localIDs
     }
 
+    public var historyCacheScope: String? { cloud.historyCacheScope }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadHistoryPage(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+        let canonicalQuery = try CloudHistoryPageQuery(sensor: canonical(query.sensor.mac).value,
+            since: query.since, until: query.until, mode: query.mode)
+        let page = try await cloud.loadHistoryPage(canonicalQuery)
+        return CloudHistoryPage(sensor: query.sensor, measurements: page.measurements)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadGraph(_ query: CloudGraphQuery) async throws -> CloudGraphResponse {
+        let canonicalQuery = try CloudGraphQuery(
+            sensors: query.sensors.map { canonical($0.mac).value },
+            since: query.since, until: query.until, metrics: query.metrics, compact: query.format == "columns"
+        )
+        return try await cloud.loadGraph(canonicalQuery)
+    }
+
     public func requestCode(email: String) -> Future<String?, RuuviCloudError> {
         cloud.requestCode(email: email)
     }

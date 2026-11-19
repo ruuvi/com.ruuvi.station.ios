@@ -22,6 +22,13 @@ targets:
     sources:
     - path: Tests/RuuviCloudTests/RuuviCloudAlertRetryTests.swift
     - path: Tests/RuuviCloudTests/RuuviCloudVerifyTests.swift
+    - path: Tests/RuuviCloudTests/CloudGraphViewportTests.swift
+    - path: Tests/RuuviCloudTests/CloudCompactGraphTests.swift
+    - path: Tests/RuuviCloudTests/CloudGraphTransportTests.swift
+    - path: Tests/RuuviCloudTests/CloudHistoryPaginationTests.swift
+    - path: Tests/RuuviCloudTests/CloudHistoryRetryTests.swift
+    - path: Tests/RuuviCloudTests/CloudHistorySamplingTests.swift
+    - path: Tests/RuuviCloudTests/CloudHistoryExportPagingTests.swift
     dependencies:
     - target: RuuviCloud
     - target: RuuviPool

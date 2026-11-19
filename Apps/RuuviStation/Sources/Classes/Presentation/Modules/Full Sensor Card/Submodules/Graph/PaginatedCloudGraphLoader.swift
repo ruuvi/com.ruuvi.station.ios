@@ -1,0 +1,287 @@
+import Foundation
+import RuuviCloud
+
+/// Owns UI state only. GET, BLE decoding, cache I/O and summaries run off the main thread.
+final class PaginatedCloudGraphLoader {
+    private let load: CloudHistoryStream.Load
+    private let scope: () -> String?
+    private let changed: (CloudGraphViewport, Bool) -> Void
+    private let progress: (Double?) -> Void
+    private let failed: (Error, Bool) -> Void
+    private let isVisible: () -> Bool
+    private let cache: CloudHistoryPageCache
+    private var query: CloudGraphQuery?
+    private var decode: CloudHistoryStream.Decode?
+    private var local: CloudHistoryLocalMerger.Load?
+    private var currentScope: String?
+    private var decoderRevision = ""
+    private var generation = UUID()
+    private var overviewTask: Task<Void, Never>?
+    private var detailTask: Task<Void, Never>?
+    private var timer: Timer?
+    private var interactionActive = false
+    private var latestRange: ClosedRange<Double>?
+    private var pendingDisplay = false
+    private var overviewComplete = false
+    private var detailComplete = false
+    private let clock: () -> Date
+    private var retryNotBefore = Date.distantPast
+    private var refreshPolicy = CloudHistoryStream.Refresh()
+    private var previewKey: String?
+    private var holdingPreview = false
+    private var selected: ClosedRange<Int64>?
+    private(set) var viewport: CloudGraphViewport?
+
+    init(load: @escaping CloudHistoryStream.Load, scope: @escaping () -> String?,
+         cache: CloudHistoryPageCache = .shared,
+         changed: @escaping (CloudGraphViewport, Bool) -> Void, progress: @escaping (Double?) -> Void,
+         failed: @escaping (Error, Bool) -> Void, isVisible: @escaping () -> Bool, clock: @escaping () -> Date = Date.init) {
+        self.clock = clock
+        self.load = load; self.scope = scope; self.cache = cache
+        self.changed = changed; self.progress = progress; self.failed = failed; self.isVisible = isVisible
+    }
+    deinit { overviewTask?.cancel(); detailTask?.cancel(); timer?.invalidate() }
+
+    func stop(clear: Bool = false) {
+        generation = UUID()
+        overviewTask?.cancel(); overviewTask = nil
+        detailTask?.cancel(); detailTask = nil
+        timer?.invalidate(); timer = nil
+        interactionActive = false; pendingDisplay = false; latestRange = nil
+        refreshPolicy = CloudHistoryStream.Refresh()
+        progress(nil)
+        if clear { previewKey = nil; holdingPreview = false; viewport = nil; query = nil; currentScope = nil; overviewComplete = false; detailComplete = false }
+    }
+
+    func start(sensor: String, hours: Int, metrics: [CloudGraphMetricName], revision: String = "",
+               selected: ClosedRange<Int64>? = nil,
+               local: CloudHistoryLocalMerger.Load? = nil, decode: @escaping CloudHistoryStream.Decode) {
+        guard let scope = scope() else { stop(clear: true); failed(CloudGraphError.unauthorized, true); return }
+        let metrics = Set(metrics).sorted { $0.rawValue < $1.rawValue }
+        self.decode = decode
+        self.local = local
+        if let query, query.sensors == [sensor], self.selected == selected,
+           (selected != nil || query.until - query.since == Int64(hours) * 3600),
+           query.metrics == metrics, decoderRevision == revision, currentScope == scope, viewport != nil {
+            if overviewTask == nil && detailTask == nil && timer?.isValid != true { refresh(silent: overviewComplete) }
+            return
+        }
+        stop(clear: true)
+        self.selected = selected
+        decoderRevision = revision
+        currentScope = scope
+        let until = Int64(clock().timeIntervalSince1970)
+        do {
+            let query = try CloudGraphQuery(sensors: [sensor], since: selected?.lowerBound ?? max(0, until - Int64(hours) * 3600),
+                                            until: selected?.upperBound ?? until, metrics: metrics)
+            self.query = query
+            let selection = selected.map { "fixed:\($0.lowerBound):\($0.upperBound)" } ?? "rolling:\(hours)"
+            let key = "plot-v1|\(revision)|\(metrics.map(\.rawValue).joined(separator: ","))|\(selection)"
+            previewKey = key
+            let saved = cache.previews.peek(scope: scope, key: key, query: query)
+            holdingPreview = saved != nil
+            var viewport = CloudGraphViewport(overview: saved ?? CloudHistorySummary(query: query).series)
+            viewport.historyLoading = true
+            self.viewport = viewport
+            // Returning to a sensor paints its ready plot synchronously, before file or network work.
+            progress(nil)
+            changed(viewport, false)
+            fetchOverview()
+        } catch { handle(error) }
+    }
+
+    func refresh(silent: Bool = false) {
+        let silent = silent && (viewport?.isZoomed == true ? detailComplete : overviewComplete)
+        guard !interactionActive else { scheduleRefresh(); return }
+        if let viewport, viewport.isZoomed { move(to: viewport.visible.range, force: true, silent: silent) }
+        else { fetchOverview(silent: silent) }
+    }
+
+    func setInteraction(active: Bool) {
+        interactionActive = active
+        if active {
+            // Visible-range requests take priority over background backfill.
+            overviewTask?.cancel(); overviewTask = nil
+            detailTask?.cancel(); detailTask = nil
+        } else {
+            // Restart an interrupted detail, but keep an already completed
+            // window when the gesture did not change its horizontal range.
+            if let range = latestRange { move(to: range, force: viewport?.pending != nil) }
+            else if !overviewComplete { fetchOverview() }
+            if pendingDisplay, let viewport { pendingDisplay = false; changed(viewport, true) }
+            if overviewComplete, overviewTask == nil, detailTask == nil, timer?.isValid != true {
+                // A gesture may cancel the completed stream before it installs
+                // its timer. Keep live refresh without reloading on the gesture.
+                scheduleRefresh()
+            }
+        }
+    }
+
+    func move(to range: ClosedRange<Double>, force: Bool = false, silent: Bool = false) {
+        latestRange = range
+        guard var viewport else { return }
+        let previous = viewport.pending
+        let request = viewport.move(to: range, force: force)
+        self.viewport = viewport
+        if previous != viewport.pending { detailTask?.cancel(); detailTask = nil }
+        if !viewport.isZoomed {
+            changed(viewport, true)
+            // The complete overview remains in memory even if raw cache pages
+            // were evicted. Reaching the zoom-out limit is not a refresh.
+            if overviewComplete { progress(nil) }
+            else if !interactionActive { fetchOverview() }
+            return
+        }
+        overviewTask?.cancel(); overviewTask = nil
+        guard !interactionActive, let request, let query else { return }
+        do {
+            let detail = try CloudGraphQuery(sensors: query.sensors, since: request.window.since,
+                                            until: request.window.until, metrics: query.metrics)
+            if !silent { detailComplete = false }
+            detailTask = run(detail, request: request, silent: silent)
+        } catch { handle(error) }
+    }
+
+    private func fetchOverview(silent: Bool = false) {
+        guard overviewTask == nil, var query, !interactionActive else { return }
+        let now = Int64(clock().timeIntervalSince1970)
+        if selected == nil, overviewComplete, viewport?.isZoomed != true, now - query.until >= 60,
+           let refreshed = try? CloudGraphQuery(sensors: query.sensors,
+               since: now - (query.until - query.since), until: now, metrics: query.metrics) {
+            query = refreshed
+            self.query = refreshed
+        }
+        if !silent { overviewComplete = false }
+        overviewTask = run(query, request: nil, silent: silent)
+    }
+
+    private func run(_ query: CloudGraphQuery, request: CloudGraphViewport.Request?, silent: Bool = false) -> Task<Void, Never> {
+        let generation = generation
+        let scope = currentScope
+        let decode = decode
+        let previousSeries = request == nil ? viewport?.overview : viewport?.detail
+        var policy = refreshPolicy
+        if silent, let previousSeries {
+            policy = CloudHistoryStream.Refresh(since: previousSeries.until + 1, started: clock())
+            policy.networkSince = previousSeries.until + 1
+        }
+        return Task { @MainActor [weak self] in
+            guard let self, let scope, let decode else { return }
+            do {
+                if request != nil { try await Task.sleep(nanoseconds: 200_000_000) }
+                let delay = max(0, self.retryNotBefore.timeIntervalSinceNow)
+                if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                try Task.checkCancellation()
+                guard self.scope() == scope else { throw CloudGraphError.unauthorized }
+                if !silent { self.progress(nil) }
+                let began = ProcessInfo.processInfo.systemUptime
+                let stream = CloudHistoryStream.snapshots(query: query, scope: scope, cache: self.cache, now: self.clock(),
+                                                         decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
+                                                         refresh: policy,
+                                                         local: self.local, previewKey: request == nil ? self.previewKey : nil,
+                                                         load: self.load, decode: decode)
+                for try await update in stream {
+                    try Task.checkCancellation()
+                    guard generation == self.generation else { return }
+                    guard self.scope() == scope else { throw CloudGraphError.unauthorized }
+                    guard self.apply(update, request: request, previous: previousSeries, silent: silent) else { return }
+                    let plotted = query.metrics.map { update.series.samples($0).count }.max() ?? 0
+                    GraphInteractionDiagnostics.record("raw_history pages=\(update.networkPages) cached=\(update.cachedPages)"
+                        + " readings=\(update.readings) points=\(plotted) complete=\(update.complete)"
+                        + " elapsed_ms=\((ProcessInfo.processInfo.systemUptime - began) * 1000)")
+                }
+                // Cancellation can end the sequence without throwing. An old
+                // task must not clear the replacement task or schedule a refresh.
+                try Task.checkCancellation()
+                guard generation == self.generation else { return }
+                if request == nil { self.overviewTask = nil } else { self.detailTask = nil }
+                self.scheduleRefresh()
+            } catch {
+                guard generation == self.generation, !Task.isCancelled else { return }
+                if let request { self.viewport?.fail(request); self.detailTask = nil }
+                else { self.overviewTask = nil }
+                self.viewport?.historyFailed = true
+                self.viewport?.historyLoading = false
+                if let viewport = self.viewport { self.changed(viewport, true) }
+                self.handle(error)
+            }
+        }
+    }
+
+    private func apply(_ update: CloudHistoryProgress, request: CloudGraphViewport.Request?,
+                       previous: CloudGraphSeries?, silent: Bool) -> Bool {
+        if silent && !update.complete { return true }
+        if request == nil {
+            if update.preview {
+                if holdingPreview {
+                    progress(update.downloading ? update.completedFraction : nil)
+                    return true
+                }
+                holdingPreview = true
+            } else if holdingPreview && !update.complete {
+                progress(update.downloading ? update.completedFraction : nil)
+                return true
+            }
+            if update.complete { holdingPreview = false }
+        }
+        let series = silent ? previous.map { update.series.preservingLoadedHistory($0) } ?? update.series : update.series
+        if let request {
+            guard viewport?.accept(series, for: request, complete: update.complete) == true else { return false }
+            detailComplete = update.complete
+        } else {
+            if viewport?.timeline.since == series.since && viewport?.timeline.until == series.until {
+                viewport?.replaceOverview(series)
+            } else { viewport = CloudGraphViewport(overview: series) }
+            overviewComplete = update.complete
+        }
+        viewport?.historyLoading = !update.complete
+        progress(update.downloading ? update.completedFraction : nil)
+        if interactionActive { pendingDisplay = true }
+        else if let viewport { changed(viewport, true) }
+        return true
+    }
+
+    private func handle(_ error: Error) {
+        var lostAccess = false
+        var retry: TimeInterval? = 60
+        if let error = error as? CloudGraphError {
+            switch error {
+            case .unauthorized: lostAccess = true
+            case .http(let status, let delay):
+                lostAccess = status == 401 || status == 403
+                if [408, 429, 500, 502, 503, 504].contains(status) {
+                    let suppliedDelay = delay.flatMap { $0.isFinite ? $0 : nil } ?? 60
+                    // A pathological header must not overflow Task.sleep conversion
+                    // or keep a graph task alive indefinitely. Do not retry it early.
+                    retry = suppliedDelay > 86400 ? nil : max(60, suppliedDelay)
+                    if let retry { retryNotBefore = Date().addingTimeInterval(retry) }
+                } else if status == 413 { retry = nil }
+            case .invalid, .unavailable: retry = nil
+            }
+        }
+        progress(nil)
+        if lostAccess {
+            if let scope = currentScope, let sensor = query?.sensors.first {
+                let cache = cache
+                Task { try? await cache.remove(scope: scope, sensor: sensor) }
+            }
+            stop(clear: true)
+        } else if let retry { scheduleRefresh(after: retry) }
+        failed(error, lostAccess)
+    }
+
+    private func scheduleRefresh(after seconds: TimeInterval = 60) {
+        timer?.invalidate()
+        if let selected, selected.upperBound < Int64(Date().timeIntervalSince1970) - 300 { return }
+        // Historical detail is only refreshed when revisited.
+        if let viewport, viewport.isZoomed, viewport.visible.until < Int64(Date().timeIntervalSince1970) - 300 { return }
+        timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            guard let self, self.isVisible() else { return }
+            if self.overviewComplete {
+                let now = Date()
+                self.refreshPolicy = CloudHistoryStream.Refresh(now: now)
+            }
+            self.refresh(silent: self.overviewComplete)
+        }
+    }
+}

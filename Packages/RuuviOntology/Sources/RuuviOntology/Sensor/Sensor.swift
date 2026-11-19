@@ -66,3 +66,18 @@ public protocol HistoryFetchable {
 }
 
 public protocol ShareableSensor: Sensor, Shareable {}
+
+/// Storage retention is separate from the selected graph range. Unknown cloud plans authorize no deletion.
+public enum SensorHistoryRetention {
+    public static let localDays = 10
+    public static func days(isCloud: Bool, maxHistoryDays: Int?) -> Int? {
+        guard isCloud else { return localDays }
+        guard let days = maxHistoryDays, days >= 0 else { return nil }
+        return days == 0 ? localDays : days
+    }
+    public static func cutoff(isCloud: Bool, maxHistoryDays: Int?, now: Date = Date()) -> Date? {
+        days(isCloud: isCloud, maxHistoryDays: maxHistoryDays).map {
+            now.addingTimeInterval(-TimeInterval($0) * 86_400)
+        }
+    }
+}

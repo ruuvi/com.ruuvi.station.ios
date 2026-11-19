@@ -9,6 +9,7 @@ import RuuviOntology
 import Humidity
 import RuuviService
 import RuuviStorage
+import RuuviCloud
 import UIKit
 
 // swiftlint:disable type_body_length
@@ -37,25 +38,20 @@ class CardsGraphViewController: UIViewController {
     }
 
     private var snapshot: RuuviTagCardSnapshot?
+    private weak var activeGraphChart: CardsGraphView?
+    private var cloudHistoryLimitHours: Int?
+    private var customHistoryDates: ClosedRange<Date>?
+    private var usesPresetHistoryDurations = true
+    private var usesCloudSummaries: Bool { cloudHistoryLimitHours != nil }
+    private var historyLimitHours: Int { cloudHistoryLimitHours ?? SensorHistoryRetention.localDays * 24 }
+    private var historyStatistics: [MeasurementDisplayVariant: (String, (ClosedRange<Double>) -> CloudHistoryStatisticsDisplay)] = [:]
+    private var summaryStatistics: [MeasurementDisplayVariant: (ClosedRange<Double>) -> (min: Double?, max: Double?, average: Double?)] = [:]
 
     var showAlertRangeInGraph: Bool = true
 
-    var historyLengthInDay: Int = 1 {
-        didSet {
-            historySelectionButton.updateTitle(with: historyLengthInDay.days)
-        }
-    }
-
     var historyLengthInHours: Int = 1 {
         didSet {
-            if historyLengthInHours >= 24 {
-                historyLengthInDay = historyLengthInHours / 24
-            } else {
-                let unit = historyLengthInHours == 1 ? RuuviLocalization.hour : RuuviLocalization.hours
-                historySelectionButton.updateTitle(
-                    with: "\(historyLengthInHours) " + unit.lowercased()
-                )
-            }
+            updateHistorySelectionTitle()
             historySelectionButton.updateMenu(with: historyLengthOptions())
         }
     }
@@ -86,11 +82,7 @@ class CardsGraphViewController: UIViewController {
     var showChartAll: Bool = true {
         didSet {
             historySelectionButton.updateMenu(with: historyLengthOptions())
-            if showChartAll {
-                historySelectionButton.updateTitle(
-                    with: RuuviLocalization.all
-                )
-            }
+            updateHistorySelectionTitle()
         }
     }
 
@@ -102,6 +94,7 @@ class CardsGraphViewController: UIViewController {
     lazy var noDataLabel: UILabel = {
         let label = UILabel()
         label.text = RuuviLocalization.emptyChartMessage
+        label.accessibilityIdentifier = "history-empty"
         label.textColor = .white
         label.textAlignment = .center
         label.numberOfLines = 0
@@ -192,18 +185,8 @@ class CardsGraphViewController: UIViewController {
         return label
     }()
 
-    private lazy var syncButton: RuuviContextMenuButton = {
-        let button = RuuviContextMenuButton(
-            menu: nil,
-            titleColor: .white,
-            title: RuuviLocalization.TagCharts.Sync.title,
-            icon: RuuviAsset.iconSyncBt.image,
-            iconTintColor: .white,
-            iconSize: .init(width: 22, height: 22),
-            leadingPadding: 12,
-            preccedingIcon: true
-        )
-        button.button.showsMenuAsPrimaryAction = false
+    private lazy var syncButton: RuuviGraphSyncButton = {
+        let button = RuuviGraphSyncButton()
         button.button.addTarget(
             self,
             action: #selector(syncButtonDidTap),
@@ -224,8 +207,6 @@ class CardsGraphViewController: UIViewController {
     // UI END
 
     private let historyHoursOptions: [Int] = [1, 2, 3, 6, 12]
-    private let minimumHistoryLimit: Int = 1 // Day
-    private var maximumHistoryLimit: Int { max(0, settings.dataPruningOffsetHours / 24) }
     private let highlightAnimationDelay: TimeInterval = 0.3
 
     private var settings: RuuviLocalSettings
@@ -294,6 +275,7 @@ class CardsGraphViewController: UIViewController {
     // swiftlint:disable:next function_body_length
     fileprivate func setUpContentView() {
         let chartToolbarView = UIView(color: .clear)
+        chartToolbarView.directionalLayoutMargins = .init(top: 0, leading: 20, bottom: 0, trailing: 20)
         view.addSubview(chartToolbarView)
         chartToolbarView.anchor(
             top: view.safeTopAnchor,
@@ -312,6 +294,13 @@ class CardsGraphViewController: UIViewController {
         )
         moreButton.centerYInSuperview()
 
+        historySelectionButton.button.accessibilityIdentifier = "history-duration"
+        historySelectionButton.buttonTitleLabel.adjustsFontSizeToFitWidth = true
+        historySelectionButton.buttonTitleLabel.minimumScaleFactor = 0.6
+        historySelectionButton.buttonTitleLabel.lineBreakMode = .byTruncatingMiddle
+        historySelectionButton.buttonTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        moreButton.button.accessibilityIdentifier = "history-actions"
+        moreButton.button.accessibilityLabel = RuuviLocalization.more
         chartToolbarView.addSubview(historySelectionButton)
         historySelectionButton.anchor(
             top: nil,
@@ -372,8 +361,8 @@ class CardsGraphViewController: UIViewController {
             top: nil,
             leading: chartToolbarView.leadingAnchor,
             bottom: nil,
-            trailing: nil,
-            padding: .init(top: 0, left: 8, bottom: 0, right: 0),
+            trailing: historySelectionButton.leadingAnchor,
+            padding: .init(top: 0, left: 8, bottom: 0, right: 8),
             size: .init(
                 width: 0,
                 height: 28
@@ -388,7 +377,7 @@ class CardsGraphViewController: UIViewController {
             leading: view.safeLeftAnchor,
             bottom: view.safeBottomAnchor,
             trailing: view.safeRightAnchor,
-            padding: .init(top: 6, left: 0, bottom: 0, right: 0)
+            padding: .init(top: 14, left: 0, bottom: 0, right: 0)
         )
 
         scrollView.addSubview(chartsStackView)
@@ -424,6 +413,53 @@ class CardsGraphViewController: UIViewController {
         output?.viewDidTriggerStopSync(for: snapshot)
     }
 
+    private var historyDurationOptions: [(hours: Int, title: String)] {
+        var options = historyHoursOptions.map { hours in
+            (hours: hours, title: "\(hours) \(hours == 1 ? RuuviLocalization.hour : RuuviLocalization.hours)".lowercased())
+        }
+        if usesPresetHistoryDurations {
+            let days: [(Int, String)] = [
+                (1, 1.days), (2, 2.days), (3, 3.days),
+                (7, "1 \(RuuviLocalization.week.lowercased())"),
+                (10, 10.days),
+                (14, "2 \(RuuviLocalization.weeks.lowercased())"),
+                (30, "1 \(RuuviLocalization.month.lowercased())"),
+                (90, "3 \(RuuviLocalization.months.lowercased())"),
+                (180, "6 \(RuuviLocalization.months.lowercased())"),
+                (365, "1 \(RuuviLocalization.year.lowercased())"),
+                (730, "2 \(RuuviLocalization.years.lowercased())"),
+                (1096, "3 \(RuuviLocalization.years.lowercased())"),
+            ]
+            options += days.map { (hours: $0.0 * 24, title: $0.1) }
+        } else if historyLimitHours >= 24 {
+            options += (1...(historyLimitHours / 24)).map { (hours: $0 * 24, title: $0.days) }
+        }
+        return options.filter { $0.hours <= historyLimitHours }
+    }
+
+    private func historyDurationTitle(hours: Int) -> String {
+        if let option = historyDurationOptions.first(where: { $0.hours == hours }) { return option.title }
+        // Preserve a previously selected intermediate duration when switching presets on.
+        if hours >= 24 { return (hours / 24).days }
+        return "\(hours) \(hours == 1 ? RuuviLocalization.hour : RuuviLocalization.hours)".lowercased()
+    }
+
+    private func updateHistorySelectionTitle() {
+        if let dates = customHistoryDates {
+            let formatter = DateIntervalFormatter()
+            formatter.dateStyle = .short
+            formatter.timeStyle = .none
+            historySelectionButton.updateTitle(with: formatter.string(from: dates.lowerBound, to: dates.upperBound))
+            formatter.dateStyle = .medium
+            historySelectionButton.button.accessibilityLabel = formatter.string(from: dates.lowerBound, to: dates.upperBound)
+        } else {
+            historySelectionButton.updateTitle(
+                with: showChartAll ? RuuviLocalization.all : historyDurationTitle(hours: historyLengthInHours)
+            )
+            historySelectionButton.button.accessibilityLabel = historySelectionButton.buttonTitleLabel.text
+        }
+    }
+
     fileprivate func historyLengthOptions() -> UIMenu {
         var actions: [UIAction] = []
 
@@ -431,33 +467,15 @@ class CardsGraphViewController: UIViewController {
         let all_action = UIAction(title: RuuviLocalization.all) { [weak self] _ in
             self?.handleHistorySelectionAll()
         }
-        all_action.state = showChartAll ? .on : .off
+        all_action.state = showChartAll && customHistoryDates == nil ? .on : .off
         actions.append(all_action)
 
-        for hour in historyHoursOptions where hour <= max(0, settings.dataPruningOffsetHours) {
-            let action = UIAction(
-                title: "\(hour) \(hour == 1 ? RuuviLocalization.hour : RuuviLocalization.hours)".lowercased()
-            ) { [weak self] _ in
-                self?.handleHistoryLengthSelection(hours: hour)
+        for option in historyDurationOptions {
+            let action = UIAction(title: option.title) { [weak self] _ in
+                self?.handleHistoryLengthSelection(hours: option.hours)
             }
-            if hour == historyLengthInHours, !showChartAll {
-                action.state = .on
-            } else {
-                action.state = .off
-            }
-            actions.append(action)
-        }
-
-        for day in 0 ... maximumHistoryLimit where day >= minimumHistoryLimit {
-            let action = UIAction(title: day.days) {
-                [weak self] _ in
-                self?.handleHistoryLengthSelection(hours: day * 24)
-            }
-            if day == historyLengthInHours / 24, !showChartAll {
-                action.state = .on
-            } else {
-                action.state = .off
-            }
+            action.state = option.hours == historyLengthInHours && !showChartAll && customHistoryDates == nil
+                ? .on : .off
             actions.append(action)
         }
 
@@ -465,7 +483,25 @@ class CardsGraphViewController: UIViewController {
         let more_action = UIAction(title: RuuviLocalization.more) { [weak self] _ in
             self?.handleHistoryLengthSelection(hours: nil)
         }
-        actions.append(more_action)
+        if !usesCloudSummaries { actions.append(more_action) }
+        if usesCloudSummaries {
+            let custom = UIAction(title: NSLocalizedString("history.custom", tableName: "History", value: "Custom dates…", comment: "History dates")) { [weak self] _ in
+                guard let self else { return }
+                let now = Date()
+                let allowed = now.addingTimeInterval(-Double(self.historyLimitHours) * 3600)...now
+                let selected = self.customHistoryDates ?? now.addingTimeInterval(-Double(self.historyLengthInHours) * 3600)...now
+                let picker = RuuviHistoryDatePicker(allowed: allowed, selected: selected) { [weak self] from, through in
+                    guard let self else { return }
+                    self.customHistoryDates = from...max(from, through)
+                    self.output?.viewDidSelectCustomHistory(from: from, through: through)
+                    self.updateHistorySelectionTitle()
+                    self.historySelectionButton.updateMenu(with: self.historyLengthOptions())
+                }
+                self.present(UINavigationController(rootViewController: picker), animated: true)
+            }
+            custom.state = customHistoryDates == nil ? .off : .on
+            actions.append(custom)
+        }
 
         return UIMenu(
             title: "",
@@ -474,16 +510,10 @@ class CardsGraphViewController: UIViewController {
     }
 
     fileprivate func handleHistoryLengthSelection(hours: Int?) {
+        customHistoryDates = nil
         if let hours {
-            if hours >= 24 {
-                historySelectionButton.updateTitle(with: "\((hours / 24).days)")
-                historySelectionButton.updateMenu(with: historyLengthOptions())
-            } else {
-                let unit = hours == 1 ? RuuviLocalization.hour : RuuviLocalization.hours
-                historySelectionButton.updateTitle(
-                    with: "\(hours) " + unit.lowercased()
-                )
-            }
+            historySelectionButton.updateTitle(with: historyDurationTitle(hours: hours))
+            historySelectionButton.button.accessibilityLabel = historySelectionButton.buttonTitleLabel.text
             output?.viewDidSelectChartHistoryLength(hours: hours)
             historySelectionButton.updateMenu(with: historyLengthOptions())
         } else {
@@ -492,6 +522,7 @@ class CardsGraphViewController: UIViewController {
     }
 
     fileprivate func handleHistorySelectionAll() {
+        customHistoryDates = nil
         resetXAxisTimeline()
         output?.viewDidSelectAllChartHistory()
     }
@@ -562,6 +593,10 @@ class CardsGraphViewController: UIViewController {
             minMaxAvgAction,
         ]
 
+        if usesCloudSummaries {
+            actions.removeAll { $0 === clearViewHistory }
+        }
+
         if chartModules.count > 2, !isLandscapeLayout {
             if chartsPerScreen > 1 {
                 actions.append(increaseChartSizeAction)
@@ -580,6 +615,12 @@ class CardsGraphViewController: UIViewController {
 
 extension CardsGraphViewController: CardsGraphViewDelegate {
     func chartDidTranslate(_ chartView: CardsGraphView) {
+        let chart = chartView.underlyingView
+        let lower = chart.lowestVisibleX
+        let upper = chart.highestVisibleX
+        if lower.isFinite, upper.isFinite, lower < upper {
+            output?.viewDidChangeGraphViewport(lower...upper)
+        }
         guard chartViews.count > 1
         else {
             calculateMinMaxForChart(for: chartView)
@@ -592,7 +633,9 @@ extension CardsGraphViewController: CardsGraphViewDelegate {
         chartViews.filter { $0 != chartView }.forEach { otherChart in
             var targetMatrix = otherChart.underlyingView.viewPortHandler.touchMatrix
             targetMatrix.a = sourceMatrix.a
-            targetMatrix.tx = sourceMatrix.tx
+            let sourceWidth = chartView.underlyingView.viewPortHandler.contentWidth
+            let targetWidth = otherChart.underlyingView.viewPortHandler.contentWidth
+            targetMatrix.tx = sourceWidth > 0 ? sourceMatrix.tx * targetWidth / sourceWidth : sourceMatrix.tx
             otherChart.underlyingView.viewPortHandler.refresh(
                 newMatrix: targetMatrix,
                 chart: otherChart.underlyingView,
@@ -668,7 +711,10 @@ extension CardsGraphViewController: CardsGraphViewDelegate {
 
 extension CardsGraphViewController: CardsGraphViewInput {
     func setActiveSnapshot(_ snapshot: RuuviTagCardSnapshot?) {
+        if self.snapshot?.id != snapshot?.id { customHistoryDates = nil }
         self.snapshot = snapshot
+        historySelectionButton.updateMenu(with: historyLengthOptions())
+        moreButton.updateMenu(with: moreButtonOptions(showChartStat: showChartStat))
         pendingScrollVariant = nil
         shouldHighlightOnScroll = false
     }
@@ -724,9 +770,30 @@ extension CardsGraphViewController: CardsGraphViewInput {
         }
     }
 
+    func setCloudHistoryProgress(_ fraction: Double?) {
+        syncButton.setCloudProgress(fraction)
+    }
+
+    func setHistoryDurationPresets(enabled: Bool) {
+        usesPresetHistoryDurations = enabled
+        updateHistorySelectionTitle()
+        historySelectionButton.updateMenu(with: historyLengthOptions())
+    }
+
+    func setCloudHistoryLimit(hours: Int?) {
+        cloudHistoryLimitHours = hours
+        historySelectionButton.updateMenu(with: historyLengthOptions())
+        moreButton.updateMenu(with: moreButtonOptions(showChartStat: showChartStat))
+    }
+
+    func setChartViewData(from chartViewData: [RuuviGraphViewDataModel], settings: RuuviLocalSettings) {
+        setChartViewData(from: chartViewData, settings: settings, preservingViewport: false)
+    }
+
     func setChartViewData(
         from chartViewData: [RuuviGraphViewDataModel],
-        settings: RuuviLocalSettings
+        settings: RuuviLocalSettings,
+        preservingViewport: Bool
     ) {
         self.settings = settings
         if chartViewData.isEmpty {
@@ -735,9 +802,21 @@ extension CardsGraphViewController: CardsGraphViewInput {
             return
         }
 
-        clearChartData()
+        // Replacing summary data must not reset an in-progress zoom/pan or its Y scale.
+        let matrices = preservingViewport
+            ? chartViewCache.mapValues { $0.underlyingView.viewPortHandler.touchMatrix } : [:]
+        if !preservingViewport { clearChartData() }
         showChartViews()
-        let timelineRange = resolveGlobalTimelineRange(from: chartViewData)
+        let summaryRange = chartViewData.compactMap(\.timelineRange).first
+        let timelineRange = summaryRange ?? resolveGlobalTimelineRange(from: chartViewData)
+        historyStatistics = chartViewData.reduce(into: [:]) { result, model in
+            if let sensor = model.historySensor, let statistics = model.historyStatistics {
+                result[model.variant] = (sensor, statistics)
+            }
+        }
+        summaryStatistics = chartViewData.reduce(into: [:]) { result, model in
+            result[model.variant] = model.summaryStatistics
+        }
 
         for data in chartViewData {
             let view = chartView(for: data.variant)
@@ -746,18 +825,33 @@ extension CardsGraphViewController: CardsGraphViewInput {
                 displayType: data.variant.type,
                 unit: data.variant.type.unit(for: data.variant, settings: settings),
                 settings: settings,
-                view: view
+                view: view,
+                preservingViewport: preservingViewport
             )
         }
 
-        chartViews.forEach {
+        let updatedViews = chartViewData.map { chartView(for: $0.variant) }
+        updatedViews.forEach {
             $0.setSettings(settings: settings)
             $0.setXAxisRenderer(
-                showAll: settings.chartShowAll,
+                showAll: summaryRange != nil || settings.chartShowAll,
                 timelineRange: timelineRange
             )
+            if let summaryRange {
+                // A two-year overview must still zoom to a minute, where the server
+                // can return its one-second grid. The legacy fixed scale stopped at hours.
+                let maximumScale = max(1, (summaryRange.upperBound - summaryRange.lowerBound) / 60)
+                $0.underlyingView.viewPortHandler.setMaximumScaleX(maximumScale)
+            } else {
+                $0.underlyingView.viewPortHandler.setMaximumScaleX(5000)
+            }
         }
 
+        updatedViews.forEach { $0.underlyingView.needsGraphRenderTiming = true }
+        for (variant, matrix) in matrices {
+            guard let chart = chartViewCache[variant]?.underlyingView else { continue }
+            chart.viewPortHandler.refresh(newMatrix: matrix, chart: chart, invalidate: true)
+        }
         DispatchQueue.main.async { [weak self] in
             self?.view.layoutIfNeeded()
             if let variant = self?.pendingScrollVariant {
@@ -842,7 +936,7 @@ extension CardsGraphViewController: CardsGraphViewInput {
     }
 
     func localize() {
-        syncButton.updateTitle(with: RuuviLocalization.TagCharts.Sync.title)
+        syncButton.localize()
     }
 
     func showBluetoothDisabled(userDeclined: Bool) {
@@ -1107,6 +1201,15 @@ extension CardsGraphViewController {
 
         let view = CardsGraphView(variant: variant)
         view.chartDelegate = self
+        view.underlyingView.graphInteractionChanged = { [weak self, weak view] active in
+            guard let self, let view, self.usesCloudSummaries else { return }
+            if active { self.activeGraphChart = view }
+            self.output?.viewDidChangeGraphInteraction(active: active)
+        }
+        view.underlyingView.graphViewportChanged = { [weak self, weak view] _ in
+            guard let self, let view, self.usesCloudSummaries, self.activeGraphChart === view else { return }
+            self.chartDidTranslate(view)
+        }
         view.translatesAutoresizingMaskIntoConstraints = false
         chartViewCache[variant] = view
         ensureHeightConstraint(for: view, variant: variant)
@@ -1241,20 +1344,36 @@ extension CardsGraphViewController {
         displayType: MeasurementType,
         unit: String,
         settings: RuuviLocalSettings,
-        view: CardsGraphView
+        view: CardsGraphView,
+        preservingViewport: Bool = false
     ) {
         view.setChartLabel(
             type: displayType,
             measurementService: measurementService,
             unit: unit
         )
+        let hadEntries = (view.underlyingView.data?.entryCount ?? 0) > 0
         view.underlyingView.data = data.chartData
         view.underlyingView.lowerAlertValue = data.lowerAlertValue
         view.underlyingView.upperAlertValue = data.upperAlertValue
         view.setSettings(settings: settings)
         view.localize()
-        view.setYAxisLimit(min: data.chartData?.yMin ?? 0, max: data.chartData?.yMax ?? 0)
+        if !preservingViewport || !hadEntries || (data.timelineRange != nil && view.underlyingView.viewPortHandler.scaleY <= 1) {
+            // Overview means can hide peaks. Reserve the server's full extrema so
+            // finer detail does not get clipped when preserving the user's Y scale.
+            let extrema = data.timelineRange.flatMap { data.summaryStatistics?($0) }
+            let minimum = extrema?.min ?? data.chartData?.yMin ?? 0
+            let maximum = extrema?.max ?? data.chartData?.yMax ?? 0
+            view.setYAxisLimit(min: minimum.isFinite ? minimum : 0, max: maximum.isFinite ? maximum : 0)
+        }
+        view.underlyingView.highlightValue(nil)
         view.setChartStatVisible(show: showChartStat)
+        if let sensor = data.historySensor {
+            // Enter history state before latest-value callbacks or the next frame:
+            // the exact statistics below are deliberately calculated after layout.
+            view.setHistoryChartStat(.init(values: nil, phase: .updating), sensor: sensor,
+                                     type: displayType, measurementService: measurementService)
+        }
 
         // Calculation of min/max depends on the chart
         // internal viewport state. Give it a chance to
@@ -1273,6 +1392,8 @@ extension CardsGraphViewController {
     }
 
     private func clearChartData() {
+        historyStatistics.removeAll()
+        summaryStatistics.removeAll()
         chartViewCache.values.forEach {
             $0.clearChartData()
             $0.underlyingView.highlightValue(nil)
@@ -1401,6 +1522,22 @@ extension CardsGraphViewController {
     }
 
     private func calculateMinMaxForChart(for view: CardsGraphView) {
+        if let variant = variant(for: view), let (sensor, summarize) = historyStatistics[variant] {
+            let lower = view.underlyingView.lowestVisibleX, upper = view.underlyingView.highestVisibleX
+            guard lower.isFinite, upper.isFinite, lower <= upper else { return }
+            view.setHistoryChartStat(summarize(lower...upper), sensor: sensor,
+                                     type: variant.type, measurementService: measurementService)
+            return
+        }
+        if let variant = variant(for: view), let summarize = summaryStatistics[variant] {
+            let lower = view.underlyingView.lowestVisibleX
+            let upper = view.underlyingView.highestVisibleX
+            guard lower.isFinite, upper.isFinite, lower <= upper else { return }
+            let stats = summarize(lower...upper)
+            view.setChartStat(min: stats.min, max: stats.max, avg: stats.average,
+                              type: variant.type, measurementService: measurementService)
+            return
+        }
         guard let data = view.underlyingView.data,
               let dataSet = data.dataSets.first as? LineChartDataSet else {
             return

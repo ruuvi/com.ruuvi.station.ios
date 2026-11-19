@@ -8,8 +8,9 @@ import RuuviLocal
 import RuuviOntology
 import RuuviStorage
 import xlsxwriter
+import libxlsxwriter
 
-public final class RuuviServiceExportImpl: RuuviServiceExport {
+public final class RuuviServiceExportImpl: RuuviServiceExport, RuuviServiceHistoryExport {
 
     fileprivate struct ColumnDefinition {
         let header: String
@@ -64,7 +65,7 @@ public final class RuuviServiceExportImpl: RuuviServiceExport {
         RuuviServiceError
     > {
         let promise = Promise<URL, RuuviServiceError>()
-        let historyStart = RuuviHistoryWindow.start(limitHours: ruuviLocalSettings.dataPruningOffsetHours)
+        let historyStart = RuuviHistoryWindow.start(limitHours: SensorHistoryRetention.localDays * 24)
         let ruuviTag = ruuviStorage.readOne(uuid)
         ruuviTag.on(success: { [weak self] ruuviTag in
             let recordsOperation = self?.ruuviStorage.readAll(uuid, after: historyStart)
@@ -86,6 +87,80 @@ public final class RuuviServiceExportImpl: RuuviServiceExport {
         return promise.future
     }
 
+    public func historyLog(name: String, version: Int, settings: SensorSettings?, xlsx: Bool,
+                           source: @escaping (@escaping ([RuuviTagSensorRecord]) throws -> Void) async throws -> Void) async throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(name.replacingOccurrences(of: "/", with: "_") + (xlsx ? ".xlsx" : ".csv"))
+        let columns = buildColumnDefinitions(firmware: RuuviDataFormat.dataFormat(from: version),
+                                            settings: ruuviLocalSettings, records: [], includeAll: true)
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
+        if xlsx {
+            var options = lxw_workbook_options()
+            options.constant_memory = 1
+            guard let workbook = url.path.withCString({ workbook_new_opt($0, &options) }) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            var closed = false
+            defer { if !closed { workbook_close(workbook) } }
+            var worksheet: UnsafeMutablePointer<lxw_worksheet>?
+            var row: UInt32 = 1_048_576
+            func write(_ values: [String], at index: UInt32) throws {
+                guard let worksheet else { throw CocoaError(.fileWriteUnknown) }
+                for (column, value) in values.enumerated() {
+                    let result = value.withCString { worksheet_write_string(worksheet, index, UInt16(column), $0, nil) }
+                    guard result.rawValue == 0 else { throw CocoaError(.fileWriteUnknown) }
+                }
+            }
+            try await source { records in
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    for record in records {
+                        if row >= 1_048_576 {
+                            worksheet = workbook_add_worksheet(workbook, nil)
+                            try write(columns.map(\.header), at: 0)
+                            row = 1
+                        }
+                        let calibrated = record.with(sensorSettings: settings)
+                        try write(columns.map { $0.cellExtractor(calibrated) }, at: row)
+                        row += 1
+                    }
+                }
+            }
+            if worksheet == nil {
+                worksheet = workbook_add_worksheet(workbook, nil)
+                try write(columns.map(\.header), at: 0)
+            }
+            let result = workbook_close(workbook); closed = true
+            guard result.rawValue == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } else {
+            FileManager.default.createFile(atPath: url.path, contents: nil,
+                                           attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            func line(_ fields: [String]) -> Data {
+                Data((fields.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: ",") + "\n").utf8)
+            }
+            try file.write(contentsOf: line(columns.map(\.header)))
+            try await source { records in
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    var buffer = Data()
+                    for record in records {
+                        let calibrated = record.with(sensorSettings: settings)
+                        buffer.append(line(columns.map { $0.cellExtractor(calibrated) }))
+                    }
+                    try file.write(contentsOf: buffer)
+                }
+            }
+            try file.synchronize()
+        }
+        try Task.checkCancellation()
+        completed = true
+        return url
+    }
+
     public func xlsxLog(
         for uuid: String,
         version: Int,
@@ -93,7 +168,7 @@ public final class RuuviServiceExportImpl: RuuviServiceExport {
     ) -> Future<URL, RuuviServiceError> {
         let promise = Promise<URL, RuuviServiceError>()
 
-        let historyStart = RuuviHistoryWindow.start(limitHours: ruuviLocalSettings.dataPruningOffsetHours)
+        let historyStart = RuuviHistoryWindow.start(limitHours: SensorHistoryRetention.localDays * 24)
         let ruuviTag = ruuviStorage.readOne(uuid)
 
         ruuviTag.on(success: { [weak self] ruuviTag in
@@ -130,42 +205,46 @@ extension RuuviServiceExportImpl {
     private func buildColumnDefinitions(
         firmware: RuuviDataFormat,
         settings: RuuviLocalSettings,
-        records: [RuuviTagSensorRecord]
+        records: [RuuviTagSensorRecord], includeAll: Bool = false
     ) -> [ColumnDefinition] {
 
         let emptyValueString = emptyValueString
         let measurementService = measurementService
+        let numberFormatter = NumberFormatter()
+        numberFormatter.numberStyle = .decimal
+        numberFormatter.decimalSeparator = "."
+        numberFormatter.usesGroupingSeparator = false
         let includeAirMeasurements = firmware == .e1 || firmware == .v6
         let includeTagMeasurements = firmware == .v5
-        let hasTemperature = records.contains { $0.temperature != nil }
-        let hasHumidityAndTemperature = records.contains { $0.humidity != nil && $0.temperature != nil }
-        let hasPressure = records.contains { record in
+        let hasTemperature = includeAll || records.contains { $0.temperature != nil }
+        let hasHumidityAndTemperature = includeAll || records.contains { $0.humidity != nil && $0.temperature != nil }
+        let hasPressure = includeAll || records.contains { record in
             guard let pressure = record.pressure else { return false }
             return pressure.converted(to: .hectopascals).value != -0.01
         }
-        let hasRssi = records.contains { $0.rssi != nil }
-        let hasVoltage = records.contains { record in
+        let hasRssi = includeAll || records.contains { $0.rssi != nil }
+        let hasVoltage = includeAll || records.contains { record in
             guard let voltage = record.voltage else { return false }
             return voltage.converted(to: .volts).value != 0
         }
-        let hasMovement = records.contains { $0.movementCounter != nil }
-        let hasAcceleration = records.contains { $0.acceleration != nil }
-        let hasMeasurementSequenceNumber = records.contains { $0.measurementSequenceNumber != nil }
-        let hasCo2 = records.contains { $0.co2 != nil }
-        let hasPm1 = records.contains { $0.pm1 != nil }
-        let hasPm25 = records.contains { $0.pm25 != nil }
-        let hasPm4 = records.contains { $0.pm4 != nil }
-        let hasPm10 = records.contains { $0.pm10 != nil }
-        let hasVoc = records.contains { $0.voc != nil }
-        let hasNox = records.contains { $0.nox != nil }
-        let hasAqi = records.contains { record in
+        let hasMovement = includeAll || records.contains { $0.movementCounter != nil }
+        let hasAcceleration = includeAll || records.contains { $0.acceleration != nil }
+        let hasMeasurementSequenceNumber = includeAll || records.contains { $0.measurementSequenceNumber != nil }
+        let hasCo2 = includeAll || records.contains { $0.co2 != nil }
+        let hasPm1 = includeAll || records.contains { $0.pm1 != nil }
+        let hasPm25 = includeAll || records.contains { $0.pm25 != nil }
+        let hasPm4 = includeAll || records.contains { $0.pm4 != nil }
+        let hasPm10 = includeAll || records.contains { $0.pm10 != nil }
+        let hasVoc = includeAll || records.contains { $0.voc != nil }
+        let hasNox = includeAll || records.contains { $0.nox != nil }
+        let hasAqi = includeAll || records.contains { record in
             let aqi = measurementService.aqi(for: record.co2, and: record.pm25)
             return aqi.isFinite
         }
-        let hasSoundInstant = records.contains(where: { $0.dbaInstant != nil })
-        let hasSoundAvg = records.contains(where: { $0.dbaAvg != nil })
-        let hasSoundPeak = records.contains(where: { $0.dbaPeak != nil })
-        let hasLuminance = records.contains(where: { $0.luminance != nil })
+        let hasSoundInstant = includeAll || records.contains(where: { $0.dbaInstant != nil })
+        let hasSoundAvg = includeAll || records.contains(where: { $0.dbaAvg != nil })
+        let hasSoundPeak = includeAll || records.contains(where: { $0.dbaPeak != nil })
+        let hasLuminance = includeAll || records.contains(where: { $0.luminance != nil })
 
         // Local numeric-to-string helper
         func toString(

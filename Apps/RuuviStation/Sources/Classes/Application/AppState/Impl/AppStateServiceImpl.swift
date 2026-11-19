@@ -69,6 +69,7 @@ class AppStateServiceImpl: AppStateService {
     }
 
     func applicationDidBecomeActive(_: UIApplication) {
+        if settings.appIsOnForeground { backgroundProcessService.pruneIfNeeded() }
 
         // Start cloud sync daemon only if user is authorized and app is
         // in foreground and active. Otherwise cloud sync daemon can be triggered

@@ -32,6 +32,79 @@ class CardsGraphInternalView: LineChartView {
     var upperAlertValue: Double?
     var graphType: MeasurementType = .temperature
 
+    var graphInteractionChanged: ((Bool) -> Void)?
+    var graphViewportChanged: ((ClosedRange<Double>) -> Void)?
+    private var graphGestures = Set<ObjectIdentifier>()
+    private var lastReportedGraphRange: ClosedRange<Double>?
+    private var indirectPanTranslation: CGPoint?
+
+    var needsGraphRenderTiming = false
+
+    override func draw(_ rect: CGRect) {
+        let began = ProcessInfo.processInfo.systemUptime
+        super.draw(rect)
+        if needsGraphRenderTiming {
+            needsGraphRenderTiming = false
+            GraphInteractionDiagnostics.record(
+                "draw"
+                + " points=\(data?.entryCount ?? 0) span=\(highestVisibleX - lowestVisibleX)"
+                + " draw_ms=\((ProcessInfo.processInfo.systemUptime - began) * 1000)"
+            )
+        }
+        // Includes inertial pan frames, which don't consistently send chartTranslated.
+        let lower = lowestVisibleX
+        let upper = highestVisibleX
+        guard lower.isFinite, upper.isFinite, lower < upper else { return }
+        let range = lower...upper
+        guard lastReportedGraphRange != range else { return }
+        lastReportedGraphRange = range
+        graphViewportChanged?(range)
+    }
+
+    @objc private func graphGestureChanged(_ recognizer: UIGestureRecognizer) {
+        if let pan = recognizer as? UIPanGestureRecognizer { handleIndirectPan(pan) }
+        let identifier = ObjectIdentifier(recognizer)
+        switch recognizer.state {
+        case .began: graphGestures.insert(identifier)
+        case .ended, .cancelled, .failed: graphGestures.remove(identifier)
+        default: return
+        }
+        GraphInteractionDiagnostics.record(
+            "gesture kind=\(recognizer is UIPinchGestureRecognizer ? "pinch" : "pan") state=\(recognizer.state.rawValue) touches=\(recognizer.numberOfTouches)"
+        )
+        graphInteractionChanged?(!graphGestures.isEmpty)
+    }
+
+    /// DGCharts ignores pans that begin with no active touches. Simulator and
+    /// indirect input can deliver a completed/coalesced drag in that form. Use
+    /// its accumulated translation, including the final movement, without
+    /// changing the normal touch-pan path or its deceleration.
+    private func handleIndirectPan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            guard pan.numberOfTouches == 0, dragEnabled, data != nil else { return }
+            stopDeceleration()
+            indirectPanTranslation = .zero
+        case .changed, .ended:
+            break
+        case .cancelled, .failed:
+            indirectPanTranslation = nil
+            return
+        default:
+            return
+        }
+        guard let previous = indirectPanTranslation else { return }
+        let current = pan.translation(in: self)
+        GraphInteractionDiagnostics.record("indirect_pan state=\(pan.state.rawValue) x=\(current.x) y=\(current.y)")
+        indirectPanTranslation = pan.state == .ended ? nil : current
+        let deltaX = dragXEnabled ? current.x - previous.x : 0
+        let deltaY = dragYEnabled ? (current.y - previous.y) * (leftAxis.isInverted ? -1 : 1) : 0
+        let original = viewPortHandler.touchMatrix
+        let translated = original.concatenating(CGAffineTransform(translationX: deltaX, y: deltaY))
+        let result = viewPortHandler.refresh(newMatrix: translated, chart: self, invalidate: true)
+        if result != original { chartDelegate?.chartDidTranslate(self) }
+    }
+
     // MARK: - Private
     private lazy var markerView = CardsGraphMarkerView()
     private var settings: RuuviLocalSettings!
@@ -77,9 +150,34 @@ class CardsGraphInternalView: LineChartView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let shouldBegin = super.gestureRecognizerShouldBegin(gestureRecognizer)
+        if gestureRecognizer is UIPinchGestureRecognizer {
+            // Indirect pinches (for example Simulator trackpad gestures) may have
+            // fewer than two touches. DGCharts' axis detection reads touch 1;
+            // its simultaneous-axis mode uses the gesture centroid instead.
+            pinchZoomEnabled = shouldBegin && gestureRecognizer.numberOfTouches < 2
+        }
+        GraphInteractionDiagnostics.record(
+            "gesture_begin kind=\(gestureRecognizer is UIPinchGestureRecognizer ? "pinch" : "other")"
+            + " allowed=\(shouldBegin) touches=\(gestureRecognizer.numberOfTouches)"
+        )
+        return shouldBegin
+    }
+
     // MARK: - Private
 
+    @objc private func finishPinchGesture(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .ended, .cancelled, .failed:
+            pinchZoomEnabled = false
+        default:
+            break
+        }
+    }
+
     private func configure() {
+        renderer = HistoryLineChartRenderer(dataProvider: self, animator: chartAnimator, viewPortHandler: viewPortHandler)
         chartDescription.enabled = false
         dragEnabled = true
         setScaleEnabled(true)
@@ -129,9 +227,23 @@ class CardsGraphInternalView: LineChartView {
         marker = markerView
         setExtraOffsets(left: 2, top: 4, right: 20, bottom: 2)
 
+        // A first tap must not open the tutorial while a double-tap zoom is pending.
+        for case let doubleTap as UITapGestureRecognizer in gestureRecognizers ?? []
+            where doubleTap.numberOfTapsRequired == 2 {
+            tapRecognizer.require(toFail: doubleTap)
+        }
         tapRecognizer.require(toFail: longPressRecognizer)
         addGestureRecognizer(tapRecognizer)
         addGestureRecognizer(longPressRecognizer)
+        for recognizer in gestureRecognizers ?? [] where recognizer is UIPanGestureRecognizer || recognizer is UIPinchGestureRecognizer {
+            if let pan = recognizer as? UIPanGestureRecognizer {
+                pan.allowedScrollTypesMask = .all
+            }
+            recognizer.addTarget(self, action: #selector(graphGestureChanged(_:)))
+        }
+        for case let recognizer as UIPinchGestureRecognizer in gestureRecognizers ?? [] {
+            recognizer.addTarget(self, action: #selector(finishPinchGesture(_:)))
+        }
     }
 
     private func reloadData() {
@@ -373,7 +485,7 @@ extension CardsGraphInternalView {
             return
         } else {
             let from = RuuviHistoryWindow.start(
-                limitHours: settings.dataPruningOffsetHours,
+                limitHours: SensorHistoryRetention.localDays * 24,
                 requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
             )
             xAxis.axisMinimum = from.timeIntervalSince1970
@@ -447,7 +559,7 @@ extension CardsGraphInternalView {
 
             if !settings.chartShowAll {
                 let from = RuuviHistoryWindow.start(
-                    limitHours: settings.dataPruningOffsetHours,
+                    limitHours: SensorHistoryRetention.localDays * 24,
                     requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
                 )
                 xAxis.axisMinimum = from.timeIntervalSince1970
