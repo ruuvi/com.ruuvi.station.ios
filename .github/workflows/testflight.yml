@@ -97,11 +97,11 @@ jobs:
           printf "%s" "$APP_STORE_CONNECT_API_KEY_JSON_BASE64" | base64 --decode > "$ASC_API_KEY_PATH"
           echo "APP_STORE_CONNECT_API_KEY_PATH=$ASC_API_KEY_PATH" >> "$GITHUB_ENV"
 
-      - name: Remove existing localisation directory
-        run: rm -rf ${{ github.workspace }}/station.localization
-
-      - name: Clone localisation submodule
-        run: git clone https://github.com/ruuvi/station.localization.git ${{ github.workspace }}/station.localization
+      - name: Check out pinned localisation
+        run: |
+          git submodule init station.localization
+          git config submodule.station.localization.url https://github.com/ruuvi/station.localization.git
+          git submodule update --checkout station.localization
 
       - name: Increment build number
         run: |
