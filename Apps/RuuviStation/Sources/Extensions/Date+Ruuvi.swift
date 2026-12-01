@@ -3,15 +3,15 @@ import RuuviLocalization
 
 extension Date {
     func ruuviAgo(prefix: String = "") -> String {
-        let elapsed = Int(Date().timeIntervalSince(self))
+        let elapsed = Date().timeIntervalSince(self)
         var output = prefix.isEmpty ? "" : (prefix + " ")
-        // show date if the tag has not been seen for 24h
-        if elapsed >= 24 * 60 * 60 {
+        if elapsed < 0 || elapsed >= 24 * 60 * 60 {
             output += AppDateFormatter.shared.ruuviAgoString(from: self)
         } else {
-            let seconds = elapsed % 60
-            let minutes = (elapsed / 60) % 60
-            let hours = (elapsed / (60 * 60)) % 24
+            let elapsedSeconds = Int(elapsed)
+            let seconds = elapsedSeconds % 60
+            let minutes = (elapsedSeconds / 60) % 60
+            let hours = elapsedSeconds / (60 * 60)
             if hours > 0 {
                 output += String(hours) + " " + RuuviLocalization.h + " "
             }

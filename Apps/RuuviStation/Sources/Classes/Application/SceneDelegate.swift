@@ -1,5 +1,6 @@
 import RuuviAnalytics
 import RuuviLocal
+import RuuviLocalization
 import RuuviUser
 import UIKit
 
@@ -7,6 +8,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     private var appRouter: AppRouter?
+    private let deviceClockSnackbar = SnackbarPresenter(duration: 8)
+    private var deviceClockCheckTask: Task<Void, Never>?
 
     private var appDelegate: AppDelegate? {
         UIApplication.shared.delegate as? AppDelegate
@@ -44,9 +47,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         appDelegate?.appStateService.applicationWillEnterForeground(UIApplication.shared)
     }
 
-    func sceneDidBecomeActive(_: UIScene) {
+    func sceneDidBecomeActive(_ scene: UIScene) {
         appDelegate?.resetNotificationsBadge()
         appDelegate?.appStateService.applicationDidBecomeActive(UIApplication.shared)
+        checkDeviceClock(in: scene)
     }
 
     func sceneWillResignActive(_: UIScene) {
@@ -54,6 +58,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidEnterBackground(_: UIScene) {
+        deviceClockCheckTask?.cancel()
+        deviceClockCheckTask = nil
+        deviceClockSnackbar.dismiss(animated: false)
         appDelegate?.appStateService.applicationDidEnterBackground(UIApplication.shared)
     }
 
@@ -68,6 +75,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 private extension SceneDelegate {
+    func checkDeviceClock(in scene: UIScene) {
+        guard deviceClockCheckTask == nil else { return }
+        deviceClockCheckTask = Task { [weak self, weak scene] in
+            guard await DeviceClockCheck.isClockSkewed(), !Task.isCancelled,
+                  let self, scene?.activationState == .foregroundActive,
+                  let root = window?.rootViewController,
+                  let host = UIApplication.shared.topViewController(root)?.viewIfLoaded else { return }
+
+            deviceClockSnackbar.show(
+                message: RuuviLocalization.deviceTimeSetManually,
+                in: host,
+                accessibilityIdentifier: "device-clock-warning"
+            )
+        }
+    }
+
     func beginMeasurementFreshnessSession() {
         let user = AppAssembly.shared.assembler.resolver.resolve(RuuviUser.self)
         MeasurementFreshnessGate.shared.beginForegroundSession(expectingCloudSync: user?.isAuthorized == true)
