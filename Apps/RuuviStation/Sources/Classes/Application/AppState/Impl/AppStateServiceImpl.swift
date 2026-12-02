@@ -83,6 +83,7 @@ class AppStateServiceImpl: AppStateService {
         if let cardToOpen = settings.cardToOpenFromWidget() {
             universalLinkCoordinator.processWidgetLink(macId: cardToOpen)
         }
+        universalLinkCoordinator.processPendingSensorCardLink()
     }
 
     func applicationDidEnterBackground(_: UIApplication) {

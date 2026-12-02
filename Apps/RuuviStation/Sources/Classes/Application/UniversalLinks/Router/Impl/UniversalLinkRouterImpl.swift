@@ -34,12 +34,37 @@ class UniversalLinkRouterImpl: UniversalLinkRouter {
             return
         }
 
-        let openCard = {
+        returnToDashboard(dashboardViewController) {
             dashboardViewController.output
                 .viewDidTriggerOpenSensorCardFromWidget(for: snapshot)
             settings.setCardToOpenFromWidget(for: nil)
         }
+    }
 
+    func openSensorCard(
+        for link: UniversalLinkSensorCard,
+        from transitionHandler: TransitionHandler
+    ) -> UniversalLinkSensorCardResult {
+        guard let rootViewController = transitionHandler as? UIViewController,
+              let dashboardViewController = resolveDashboardViewController(from: rootViewController),
+              !dashboardViewController.snapshots.isEmpty else {
+            return .sensorsNotLoaded
+        }
+        guard let snapshot = link.snapshot(in: dashboardViewController.snapshots) else {
+            return .sensorNotFound
+        }
+
+        returnToDashboard(dashboardViewController) {
+            dashboardViewController.output
+                .viewDidTriggerOpenSensorCard(for: snapshot, activeMenu: link.activeMenu)
+        }
+        return .opened
+    }
+
+    private func returnToDashboard(
+        _ dashboardViewController: DashboardViewController,
+        completion: @escaping () -> Void
+    ) {
         if let navigationController = dashboardViewController.navigationController,
            navigationController.topViewController !== dashboardViewController {
             navigationController.popToViewController(dashboardViewController, animated: false)
@@ -47,10 +72,10 @@ class UniversalLinkRouterImpl: UniversalLinkRouter {
 
         if dashboardViewController.presentedViewController != nil {
             dashboardViewController.dismiss(animated: false) {
-                openCard()
+                completion()
             }
         } else {
-            openCard()
+            completion()
         }
     }
 

@@ -24,6 +24,7 @@ class DashboardPresenter {
     // MARK: - Services
     private let settingsService: DashboardSettingsService
     private let serviceCoordinatorManager: RuuviTagServiceCoordinatorManager
+    private let pendingSensorCardLink: UniversalLinkPendingSensorCard
 
     // MARK: - Additional Dependencies
     var permissionPresenter: PermissionPresenter!
@@ -48,10 +49,12 @@ class DashboardPresenter {
     // MARK: - Initialization
     init(
         settingsService: DashboardSettingsService,
-        serviceCoordinatorManager: RuuviTagServiceCoordinatorManager = .shared
+        serviceCoordinatorManager: RuuviTagServiceCoordinatorManager = .shared,
+        pendingSensorCardLink: UniversalLinkPendingSensorCard = .shared
     ) {
         self.settingsService = settingsService
         self.serviceCoordinatorManager = serviceCoordinatorManager
+        self.pendingSensorCardLink = pendingSensorCardLink
 
         setupServiceDelegates()
     }
@@ -178,6 +181,10 @@ extension DashboardPresenter: DashboardViewOutput {
 
         let showCharts = settingsService.getDashboardTapActionType() == .chart
         openCardView(for: snapshot, sensor: sensor, showCharts: showCharts)
+    }
+
+    func viewDidTriggerOpenSensorCard(for snapshot: RuuviTagCardSnapshot, activeMenu: CardsMenuType) {
+        openCardView(for: snapshot, activeMenu: activeMenu)
     }
 
     func viewDidTriggerDashboardCard(for snapshot: RuuviTagCardSnapshot) {
@@ -308,6 +315,7 @@ private extension DashboardPresenter {
         view?.updateSnapshots(snapshots, withAnimation: withAnimation)
         view?.showNoSensorsAddedMessage(show: snapshots.isEmpty)
         openPendingWidgetCardIfNeeded(from: snapshots)
+        openPendingSensorCardLinkIfNeeded(from: snapshots)
         evaluateAppStoreReviewIfNeeded(sensorCount: snapshots.count)
 
         updateSignInBannerVisibility(sensorCount: snapshots.count)
@@ -579,6 +587,22 @@ private extension DashboardPresenter {
             self.openCardView(for: snapshot, sensor: sensor, showCharts: showCharts)
             self.settingsService.clearPendingCardToOpenFromWidget()
             self.isOpeningPendingWidgetCard = false
+        }
+    }
+
+    /// A sensor card link that arrived before the sensors were loaded (cold start).
+    func openPendingSensorCardLinkIfNeeded(from snapshots: [RuuviTagCardSnapshot]) {
+        // An empty list can mean that the sensors are still loading. The link
+        // expires on its own if they never arrive.
+        guard !snapshots.isEmpty,
+              let link = pendingSensorCardLink.take(),
+              let snapshot = link.snapshot(in: snapshots)
+        else {
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.openCardView(for: snapshot, activeMenu: link.activeMenu)
         }
     }
 
