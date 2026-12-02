@@ -232,6 +232,22 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/station.app/station"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  station.universalLinkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Unit/UniversalLinks
+    dependencies:
+      - target: station
+      - target: RuuviLocal
+        embed: false
+      - target: RuuviOntology
+        embed: false
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/station.app/station"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   station:
     build:
@@ -243,3 +259,4 @@ schemes:
         - station.marketingConsentTests
         - station.measurementFreshnessTests
         - station.signInTests
+        - station.universalLinkTests
