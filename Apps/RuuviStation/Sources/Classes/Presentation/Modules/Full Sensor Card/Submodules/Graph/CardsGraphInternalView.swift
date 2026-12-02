@@ -151,6 +151,11 @@ class CardsGraphInternalView: LineChartView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, viewPortHandler.scaleY <= 1.001 {
+            let velocity = pan.velocity(in: self)
+            // X zoom must not capture vertical scrolling through the chart list.
+            if abs(velocity.y) > abs(velocity.x) { return false }
+        }
         let shouldBegin = super.gestureRecognizerShouldBegin(gestureRecognizer)
         if gestureRecognizer is UIPinchGestureRecognizer {
             // Indirect pinches (for example Simulator trackpad gestures) may have

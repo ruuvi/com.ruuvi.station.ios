@@ -728,3 +728,38 @@ Five focused label/toolbar tests and the actual chart-controller regression pass
 They cover fixed layout at narrow/wide sizes, hidden initial accessibility, retained
 faded values, sensor changes, the latest-value callback before deferred statistics,
 and restoration after real readings. The full simulator app built successfully.
+
+
+### Detail boundaries and the zoom-out limit, 2026-12-02
+
+The raw-history plot now preserves continuity where the overview meets a refined
+detail window. Those are parts of one reading sequence, not separate sensor gaps.
+Previously a one-minute window containing one reading could acquire artificial
+gaps on both sides and lose its line/fill. Actual gaps and unloaded page coverage
+remain separate; context points outside the window do not enter its statistics.
+The aggregated-response path retains its separate bucket-boundary semantics.
+
+Returning to a completed overview cancels obsolete detail work, clears the detail's
+loading/failure state and restores the normal refresh timer. Zooming out is not a
+refresh request. New-tail refreshes and explicit Sync remain available.
+
+Three new viewport cases and the maximum-zoom bitmap comparison failed before the
+continuity fix. The pending-detail cancellation test separately reproduced the
+stale loading state. A ten-day test drives the real chart controller through a
+minute-wide viewport, pans to other cached positions and repeatedly restores the
+full viewport; neither the network request count nor cloud download-progress count
+increases. The one-reading minute plot matches the existing local-history plot
+pixel-for-pixel with alert coloring both enabled and disabled.
+
+Live simulator checks used the existing signed-in iPhone 18 Pro and retained its
+account/cache. Only opt-in structural diagnostics were collected: deep refinement
+used cached pages, including a one-reading detail completed in approximately 44 ms
+with no network pages. No sensor names, identifiers, values or private screenshots
+were included in the report or tests. The deterministic fixtures are synthetic.
+
+Final validation: all 73 cloud/cache tests, 17 loader/control tests and 27 graph
+app tests passed. Four opt-in live-API/large-export checks were skipped; no separate Test
+configuration or full three-year export benchmark was requested for this fix. The simulator app built successfully and was installed
+in place on the booted iPhone 18 Pro. `git diff --check` passed; SwiftLint had no
+serious violations (existing/style warnings remain). No backend, commit or push was
+made in this follow-up.

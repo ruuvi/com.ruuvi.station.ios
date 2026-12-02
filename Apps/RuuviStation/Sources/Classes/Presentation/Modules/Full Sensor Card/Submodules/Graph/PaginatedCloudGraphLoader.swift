@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RuuviCloud
 
 /// Owns UI state only. GET, BLE decoding, cache I/O and summaries run off the main thread.
@@ -90,46 +91,64 @@ final class PaginatedCloudGraphLoader {
         } catch { handle(error) }
     }
 
-    func refresh(silent: Bool = false) {
+    func refresh(silent: Bool = false, reportFailure: Bool = true) {
         let silent = silent && (viewport?.isZoomed == true ? detailComplete : overviewComplete)
         guard !interactionActive else { scheduleRefresh(); return }
-        if let viewport, viewport.isZoomed { move(to: viewport.visible.range, force: true, silent: silent) }
-        else { fetchOverview(silent: silent) }
+        if let viewport, viewport.isZoomed { move(to: viewport.visible.range, force: true, silent: silent, reportFailure: reportFailure) }
+        else { fetchOverview(silent: silent, reportFailure: reportFailure) }
     }
 
     func setInteraction(active: Bool) {
+        guard interactionActive != active else { return }
         interactionActive = active
-        if active {
-            // Visible-range requests take priority over background backfill.
-            overviewTask?.cancel(); overviewTask = nil
-            detailTask?.cancel(); detailTask = nil
-        } else {
-            // Restart an interrupted detail, but keep an already completed
-            // window when the gesture did not change its horizontal range.
-            if let range = latestRange { move(to: range, force: viewport?.pending != nil) }
-            else if !overviewComplete { fetchOverview() }
+        // Keep the page producer and its progress alive. Only a changed horizontal
+        // window invalidates a request; vertical scrolling does not restart it.
+        if !active {
+            if let range = latestRange {
+                move(to: range, force: viewport?.pending != nil && detailTask == nil)
+            } else if !overviewComplete { fetchOverview() }
             if pendingDisplay, let viewport { pendingDisplay = false; changed(viewport, true) }
-            if overviewComplete, overviewTask == nil, detailTask == nil, timer?.isValid != true {
-                // A gesture may cancel the completed stream before it installs
-                // its timer. Keep live refresh without reloading on the gesture.
-                scheduleRefresh()
-            }
+            if overviewTask == nil, detailTask == nil, timer?.isValid != true { scheduleRefresh() }
         }
     }
 
-    func move(to range: ClosedRange<Double>, force: Bool = false, silent: Bool = false) {
+    func clear() -> Task<Void, Error> {
+        let scope = currentScope, sensor = query?.sensors.first
+        let overview = overviewTask, detail = detailTask
+        stop(clear: true)
+        let cache = cache
+        return Task {
+            await overview?.value
+            await detail?.value
+            if let scope, let sensor { try await cache.remove(scope: scope, sensor: sensor) }
+        }
+    }
+
+    func move(to range: ClosedRange<Double>, force: Bool = false, silent: Bool = false, reportFailure: Bool = true) {
         latestRange = range
         guard var viewport else { return }
         let previous = viewport.pending
+        let wasZoomed = viewport.isZoomed
         let request = viewport.move(to: range, force: force)
         self.viewport = viewport
         if previous != viewport.pending { detailTask?.cancel(); detailTask = nil }
         if !viewport.isZoomed {
-            changed(viewport, true)
+            if overviewComplete {
+                // A cancelled detail request must not leave the retained overview
+                // looking unfinished or make a later metadata update restart it.
+                viewport.historyLoading = false
+                viewport.historyFailed = false
+                self.viewport = viewport
+            }
+            if wasZoomed {
+                if interactionActive { pendingDisplay = true } else { changed(viewport, true) }
+            }
             // The complete overview remains in memory even if raw cache pages
             // were evicted. Reaching the zoom-out limit is not a refresh.
-            if overviewComplete { progress(nil) }
-            else if !interactionActive { fetchOverview() }
+            if overviewComplete {
+                progress(nil)
+                if timer?.isValid != true { scheduleRefresh() }
+            } else if !interactionActive { fetchOverview() }
             return
         }
         overviewTask?.cancel(); overviewTask = nil
@@ -138,11 +157,11 @@ final class PaginatedCloudGraphLoader {
             let detail = try CloudGraphQuery(sensors: query.sensors, since: request.window.since,
                                             until: request.window.until, metrics: query.metrics)
             if !silent { detailComplete = false }
-            detailTask = run(detail, request: request, silent: silent)
+            detailTask = run(detail, request: request, silent: silent, reportFailure: reportFailure)
         } catch { handle(error) }
     }
 
-    private func fetchOverview(silent: Bool = false) {
+    private func fetchOverview(silent: Bool = false, reportFailure: Bool = true) {
         guard overviewTask == nil, var query, !interactionActive else { return }
         let now = Int64(clock().timeIntervalSince1970)
         if selected == nil, overviewComplete, viewport?.isZoomed != true, now - query.until >= 60,
@@ -152,10 +171,10 @@ final class PaginatedCloudGraphLoader {
             self.query = refreshed
         }
         if !silent { overviewComplete = false }
-        overviewTask = run(query, request: nil, silent: silent)
+        overviewTask = run(query, request: nil, silent: silent, reportFailure: reportFailure)
     }
 
-    private func run(_ query: CloudGraphQuery, request: CloudGraphViewport.Request?, silent: Bool = false) -> Task<Void, Never> {
+    private func run(_ query: CloudGraphQuery, request: CloudGraphViewport.Request?, silent: Bool = false, reportFailure: Bool = true) -> Task<Void, Never> {
         let generation = generation
         let scope = currentScope
         let decode = decode
@@ -202,8 +221,9 @@ final class PaginatedCloudGraphLoader {
                 else { self.overviewTask = nil }
                 self.viewport?.historyFailed = true
                 self.viewport?.historyLoading = false
-                if let viewport = self.viewport { self.changed(viewport, true) }
-                self.handle(error)
+                if self.interactionActive { self.pendingDisplay = true }
+                else if let viewport = self.viewport { self.changed(viewport, true) }
+                self.handle(error, reportFailure: reportFailure && !silent)
             }
         }
     }
@@ -231,7 +251,10 @@ final class PaginatedCloudGraphLoader {
         } else {
             if viewport?.timeline.since == series.since && viewport?.timeline.until == series.until {
                 viewport?.replaceOverview(series)
-            } else { viewport = CloudGraphViewport(overview: series) }
+            } else {
+                viewport = CloudGraphViewport(overview: series)
+                latestRange = Double(series.since)...Double(series.until)
+            }
             overviewComplete = update.complete
         }
         viewport?.historyLoading = !update.complete
@@ -241,13 +264,14 @@ final class PaginatedCloudGraphLoader {
         return true
     }
 
-    private func handle(_ error: Error) {
+    private func handle(_ error: Error, reportFailure: Bool = true) {
         var lostAccess = false
         var retry: TimeInterval? = 60
         if let error = error as? CloudGraphError {
             switch error {
             case .unauthorized: lostAccess = true
             case .http(let status, let delay):
+                Logger(subsystem: "com.ruuvi.station", category: "CloudHistory").error("History request failed: HTTP \(status, privacy: .public); automatic=\(!reportFailure, privacy: .public)")
                 lostAccess = status == 401 || status == 403
                 if [408, 429, 500, 502, 503, 504].contains(status) {
                     let suppliedDelay = delay.flatMap { $0.isFinite ? $0 : nil } ?? 60
@@ -255,7 +279,7 @@ final class PaginatedCloudGraphLoader {
                     // or keep a graph task alive indefinitely. Do not retry it early.
                     retry = suppliedDelay > 86400 ? nil : max(60, suppliedDelay)
                     if let retry { retryNotBefore = Date().addingTimeInterval(retry) }
-                } else if status == 413 { retry = nil }
+                } else { retry = nil }
             case .invalid, .unavailable: retry = nil
             }
         }
@@ -267,7 +291,7 @@ final class PaginatedCloudGraphLoader {
             }
             stop(clear: true)
         } else if let retry { scheduleRefresh(after: retry) }
-        failed(error, lostAccess)
+        if reportFailure || lostAccess { failed(error, lostAccess) }
     }
 
     private func scheduleRefresh(after seconds: TimeInterval = 60) {
@@ -281,7 +305,7 @@ final class PaginatedCloudGraphLoader {
                 let now = Date()
                 self.refreshPolicy = CloudHistoryStream.Refresh(now: now)
             }
-            self.refresh(silent: self.overviewComplete)
+            self.refresh(silent: self.overviewComplete, reportFailure: false)
         }
     }
 }

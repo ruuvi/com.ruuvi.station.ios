@@ -35,7 +35,11 @@ public struct CloudGraphViewport: Sendable {
         let lower = max(Double(overview.since), range.lowerBound)
         let upper = min(Double(overview.until), range.upperBound)
         guard lower < upper else { return nil }
-        let window = Window(since: Int64(floor(lower)), until: Int64(ceil(upper)))
+        let proposed = Window(since: Int64(floor(lower)), until: Int64(ceil(upper)))
+        let window: Window
+        if proposed.since - timeline.since <= 1 && timeline.until - proposed.until <= 1 { window = timeline }
+        else if abs(proposed.since - visible.since) <= 1 && abs(proposed.until - visible.until) <= 1 { window = visible }
+        else { window = proposed }
         if !force, visible == window, pending != nil { return nil }
         visible = window
         historyFailed = false
@@ -77,8 +81,9 @@ public struct CloudGraphViewport: Sendable {
     // their aggregate would double count observations or invent finer measurements.
     private var displaySeries: [CloudGraphSeries] {
         guard let detail else { return [overview] }
-        let points = overview.points.filter {
-            $0.timestamp + overview.resolutionSeconds <= detail.since || $0.timestamp > detail.until
+        let detailRanges = detail.loadedRanges ?? [detail.since...detail.until]
+        let points = overview.points.filter { point in
+            !detailRanges.contains { point.timestamp <= $0.upperBound && point.timestamp + overview.resolutionSeconds > $0.lowerBound }
         }
         var outside = CloudGraphSeries(
             sensor: overview.sensor, name: overview.name, since: overview.since, until: overview.until,
@@ -88,12 +93,12 @@ public struct CloudGraphViewport: Sendable {
         )
         if let ranges = overview.loadedRanges {
             var excluded = CloudHistoryRanges()
-            excluded.insert(detail.since...detail.until)
+            for range in detailRanges { excluded.insert(range) }
             outside.loadedRanges = ranges.flatMap { excluded.missing(in: $0) }
         }
         if let history = overview.history {
             outside.history = CloudHistoryPlot(range: history.range,
-                samples: history.samples.mapValues { $0.filter { $0.timestamp < detail.since || $0.timestamp > detail.until } },
+                samples: history.samples.mapValues { samples in samples.filter { sample in !detailRanges.contains { $0.contains(sample.timestamp) } } },
                 totals: [:], counts: [:])
         }
         return [outside, detail]
@@ -121,11 +126,60 @@ public struct CloudGraphViewport: Sendable {
     }
 
     public func segments(_ metric: CloudGraphMetricName) -> [[CloudGraphSample]] {
-        displaySeries.flatMap { series in
+        if overview.history != nil { return rawSegments(metric) }
+        return displaySeries.flatMap { series in
             let samples = series.samples(metric)
-            let groups = Dictionary(grouping: samples, by: \.segment)
-            return groups.keys.sorted().map { groups[$0]! }
+            let covered = series.loadedRanges.map { ranges in ranges.map { range in samples.filter { range.contains($0.timestamp) } } } ?? [samples]
+            return covered.flatMap { samples in
+                let groups = Dictionary(grouping: samples, by: \.segment)
+                return groups.keys.sorted().map { groups[$0]! }
+            }
         }.sorted { ($0.first?.timestamp ?? 0) < ($1.first?.timestamp ?? 0) }
+    }
+
+    /// Raw overview and detail are drawings of the same readings. Their request
+    /// boundary must not become a gap: at minute zoom that can leave just one
+    /// isolated point and remove the line/fill on both sides of it.
+    private func rawSegments(_ metric: CloudGraphMetricName) -> [[CloudGraphSample]] {
+        typealias Located = (sample: CloudGraphSample, source: Int)
+        var byTime: [Int64: Located] = [:]
+        var coverage = CloudHistoryRanges()
+        for (source, series) in displaySeries.enumerated() {
+            let ranges = series.loadedRanges ?? [series.since...series.until]
+            for range in ranges { coverage.insert(range) }
+            for sample in series.samples(metric) where ranges.contains(where: { $0.contains(sample.timestamp) }) {
+                // Detail follows overview, so an exact timestamp always uses detail.
+                byTime[sample.timestamp] = (sample, source)
+            }
+        }
+        // A reduced overview can have drawing vertices hours apart even when its
+        // original readings were continuous. Preserve that known continuity at a
+        // detail seam, instead of treating drawing distance as a measurement gap.
+        let continuous = Dictionary(grouping: overview.samples(metric), by: \.segment).values.compactMap { samples -> ClosedRange<Int64>? in
+            guard let first = samples.first, let last = samples.last else { return nil }
+            return first.timestamp...last.timestamp
+        }
+        var result: [[CloudGraphSample]] = []
+        var previous: Located?
+        for point in byTime.values.sorted(by: { $0.sample.timestamp < $1.sample.timestamp }) {
+            var joins = false
+            if let previous {
+                let range = previous.sample.timestamp...point.sample.timestamp
+                if previous.source == point.source {
+                    joins = previous.sample.segment == point.sample.segment
+                } else {
+                    joins = range.upperBound - range.lowerBound <= 3600 || continuous.contains {
+                        $0.lowerBound <= range.lowerBound && $0.upperBound >= range.upperBound
+                    }
+                }
+                // Never bridge an interval whose raw pages have not been loaded.
+                joins = joins && coverage.missing(in: range).isEmpty
+            }
+            if joins { result[result.count - 1].append(point.sample) }
+            else { result.append([point.sample]) }
+            previous = point
+        }
+        return result
     }
 
     public func hasMetric(_ metric: CloudGraphMetricName) -> Bool {
@@ -139,16 +193,19 @@ public struct CloudGraphViewport: Sendable {
         }
         let source = detail.flatMap { item in
             item.history.flatMap { history in
-                floor(range.lowerBound) <= Double(history.range.lowerBound)
-                    && ceil(range.upperBound) >= Double(history.range.upperBound) ? item : nil
+                abs(range.lowerBound - Double(history.range.lowerBound)) <= 1
+                    && abs(range.upperBound - Double(history.range.upperBound)) <= 1 ? item : nil
             }
         } ?? overview
         let values = source.history?.statistics(metric, in: range)
-        let matches = source.history.map { floor(range.lowerBound) <= Double($0.range.lowerBound)
-            && ceil(range.upperBound) >= Double($0.range.upperBound) } == true
+        let matches = source.history.map { abs(range.lowerBound - Double($0.range.lowerBound)) <= 1
+            && abs(range.upperBound - Double($0.range.upperBound)) <= 1 } == true
+        var sourceCoverage = CloudHistoryRanges()
+        for range in source.loadedRanges ?? [source.since...source.until] { sourceCoverage.insert(range) }
+        let sourceComplete = sourceCoverage.missing(in: source.since...source.until).isEmpty
         let phase: CloudHistoryStatisticsPhase = historyFailed ? .failed
             : (source.history?.statisticsPartial == true ? .partial
-                : (matches && isLoaded(range) ? .ready : (values != nil ? .partial : .updating)))
+                : (matches && sourceComplete ? .ready : (values != nil ? .partial : .updating)))
         return CloudHistoryStatisticsDisplay(values: values, phase: phase)
     }
 
@@ -157,6 +214,11 @@ public struct CloudGraphViewport: Sendable {
         if overview.history != nil {
             if overview.history?.statisticsPartial == true && detail == nil { return nil }
             if detail?.history?.statisticsPartial == true { return nil }
+            if let detail, let ranges = detail.loadedRanges {
+                var covered = CloudHistoryRanges()
+                for range in ranges { covered.insert(range) }
+                if !covered.missing(in: detail.since...detail.until).isEmpty { return nil }
+            }
             if let detail, let stats = detail.history?.statistics(metric, in: range),
                Double(detail.since) <= range.lowerBound + 1, Double(detail.until) >= range.upperBound - 1 {
                 return stats

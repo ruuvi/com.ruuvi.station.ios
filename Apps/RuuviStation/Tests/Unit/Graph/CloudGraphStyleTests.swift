@@ -131,3 +131,52 @@ final class CloudGraphStyleTests: XCTestCase {
         ]))
     }
 }
+
+extension CloudGraphStyleTests {
+    func testMinuteZoomWithOneReadingKeepsTheSameLineAndFillAsLocalHistory() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let savedUnit = settings.temperatureUnit
+        let savedDots = settings.chartDrawDotsOn
+        defer { settings.temperatureUnit = savedUnit; settings.chartDrawDotsOn = savedDots }
+        settings.temperatureUnit = .celsius
+        settings.chartDrawDotsOn = false
+        let readings: [(Int64, Double)] = [(100, 20), (160, 21), (220, 22), (280, 23), (340, 24)]
+        func series(_ range: ClosedRange<Int64>, _ values: [(Int64, Double)]) throws -> CloudGraphSeries {
+            var sampler = CloudHistorySampler(query: try CloudGraphQuery(sensors: ["AA:BB:CC:DD:EE:FF"],
+                since: range.lowerBound, until: range.upperBound, metrics: [.temperature]))
+            sampler.addPage(values.map { ($0.0, [.temperature: $0.1]) })
+            var result = sampler.series; result.loadedRanges = [range]
+            return result
+        }
+        var viewport = CloudGraphViewport(overview: try series(0...864_000, readings))
+        let request = try XCTUnwrap(viewport.move(to: 200...260))
+        XCTAssertTrue(viewport.accept(try series(200...260, [(220, 22)]), for: request))
+        for alerts in [false, true] {
+            let model = try XCTUnwrap(CloudGraphAdapter.model(viewport: viewport, variant: .init(type: .temperature),
+                settings: settings, lowerAlertValue: 19, upperAlertValue: 22, showAlertRangeInGraph: alerts))
+            let reference = RuuviGraphDataSetFactory.newDataSet(upperAlertValue: 22,
+                entries: readings.map { ChartDataEntry(x: Double($0.0), y: $0.1) },
+                lowerAlertValue: 19, showAlertRangeInGraph: alerts)
+            RuuviGraphDataSetFactory.configureCircles(for: reference, drawDots: false)
+            let actual = renderMinute(try XCTUnwrap(model.chartData))
+            let expected = renderMinute(LineChartData(dataSet: reference))
+            XCTAssertEqual(actual.pngData(), expected.pngData(), "Detail seams must not remove the fill at maximum X zoom")
+        }
+    }
+
+    private func renderMinute(_ data: LineChartData) -> UIImage {
+        let chart = CardsGraphInternalView(frame: CGRect(x: 0, y: 0, width: 420, height: 260))
+        chart.backgroundColor = UIColor(red: 0, green: 0.12, blue: 0.11, alpha: 1)
+        chart.data = data
+        chart.xAxis.axisMinimum = 0; chart.xAxis.axisMaximum = 864_000
+        chart.leftAxis.axisMinimum = 0; chart.leftAxis.axisMaximum = 30
+        chart.viewPortHandler.setMaximumScaleX(14_400)
+        chart.notifyDataSetChanged(); chart.layoutIfNeeded()
+        let scale: CGFloat = 14_400
+        let translation = -200.0 / 864_000 * chart.viewPortHandler.contentWidth * scale
+        chart.viewPortHandler.refresh(newMatrix: .init(a: scale, b: 0, c: 0, d: 1, tx: translation, ty: 0),
+                                      chart: chart, invalidate: false)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 2
+        return UIGraphicsImageRenderer(size: chart.bounds.size, format: format).image { _ in chart.draw(chart.bounds) }
+    }
+}
