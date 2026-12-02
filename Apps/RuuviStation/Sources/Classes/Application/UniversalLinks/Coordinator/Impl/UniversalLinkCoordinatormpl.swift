@@ -20,6 +20,12 @@ class UniversalLinkCoordinatorImpl {
     var ruuviUser: RuuviUser!
     var router: UniversalLinkRouter!
     var settings: RuuviLocalSettings!
+    var pendingSensorCard: UniversalLinkPendingSensorCard = .shared
+    /// Where the search for the dashboard starts. There is none while the app
+    /// is not active. The root is used when an alert is on top.
+    var topViewController: () -> UIViewController? = {
+        UIApplication.shared.topViewController() ?? UIWindow.key?.rootViewController
+    }
 
     private var urlComponents: URLComponents!
 }
@@ -31,13 +37,36 @@ extension UniversalLinkCoordinatorImpl: UniversalLinkCoordinator {
         guard let urlComponents = URLComponents(
             url: url,
             resolvingAgainstBaseURL: false
-        ),
-            let path = UniversalLinkType(rawValue: urlComponents.path)
-        else {
+        ) else {
+            return
+        }
+        guard let path = UniversalLinkType(rawValue: urlComponents.path) else {
+            if let link = UniversalLinkSensorCard(url: url) {
+                pendingSensorCard.set(link)
+                processPendingSensorCardLink()
+            }
             return
         }
         self.urlComponents = urlComponents
         detectViewController(for: path)
+    }
+
+    /// Opens the card of a sensor card link. The link stays pending while the
+    /// app is not active yet or the dashboard has no sensors yet; the app tries
+    /// again when it becomes active, and the dashboard when its sensors load.
+    func processPendingSensorCardLink() {
+        DispatchQueue.main.async { [weak self] in
+            guard let sSelf = self,
+                  let link = sSelf.pendingSensorCard.current(),
+                  let topViewController = sSelf.topViewController()
+            else {
+                return
+            }
+            let result = sSelf.router.openSensorCard(for: link, from: topViewController)
+            if result != .sensorsNotLoaded {
+                sSelf.pendingSensorCard.clear()
+            }
+        }
     }
 
     func processWidgetLink(macId: String) {
