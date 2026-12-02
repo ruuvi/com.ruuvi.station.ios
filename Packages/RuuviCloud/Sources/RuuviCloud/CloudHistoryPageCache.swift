@@ -331,6 +331,8 @@ public final class CloudHistoryPreviewStore: @unchecked Sendable {
             sensor: hash(series.sensor), plot: plot, coverage: series.loadedRanges ?? [])
         guard valid(item) else { return }
         diskLock.lock(); defer { diskLock.unlock() }
+        // A cleared or superseded stream must not put its preview back.
+        guard !Task.isCancelled else { return }
         // Preview persistence failure must not fail a completed history load.
         do {
             let data = try JSONEncoder().encode(item)

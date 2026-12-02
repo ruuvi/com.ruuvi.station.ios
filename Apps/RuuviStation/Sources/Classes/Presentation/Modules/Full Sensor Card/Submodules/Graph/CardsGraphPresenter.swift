@@ -37,6 +37,7 @@ class CardsGraphPresenter: NSObject {
     private var flags: RuuviLocalFlags
     private let cloud: RuuviCloud?
     private var configuredHistoryDays: Int?
+    private var graphInteractionActive = false
     private var customHistory: ClosedRange<Int64>?
     private var historyExportTask: Task<Void, Never>?
     private var usesCloudSummaries: Bool {
@@ -354,7 +355,7 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
 
     func viewDidEndScrolling() {
         isUserScrolling = false
-        if usesCloudSummaries { cloudGraph.setInteraction(active: false) }
+        if usesCloudSummaries { cloudGraph.setInteraction(active: graphInteractionActive) }
 
         // Process all pending measurements
         if !pendingMeasurements.isEmpty {
@@ -497,20 +498,28 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
     }
 
     func viewDidConfirmToClear(for snapshot: RuuviTagCardSnapshot?) {
+        guard let sensor, let snapshot, self.snapshot?.id == snapshot.id else { return }
         cancelScheduledAutoGattSync()
         activityPresenter.show(with: .loading(message: nil))
-        if let sensor = sensor {
-            interactor?.deleteAllRecords(for: sensor)
-                .on(success: { [weak self] in
-                    if let snapshot {
-                        self?.clearSyncState(for: snapshot.id)
-                    }
-                }, failure: { [weak self] error in
-                    self?.errorPresenter.present(error: error)
-                }, completion: { [weak self] in
-                    self?.activityPresenter.dismiss(immediately: true)
-                })
-        }
+        // Capture and stop this sensor's producer before either deletion starts.
+        // A later sensor switch must not clear the newly displayed sensor.
+        let cloudClear = usesCloudSummaries ? cloudGraph.clear() : nil
+        interactor?.deleteAllRecords(for: sensor)
+            .on(success: { [weak self] in
+                self?.clearSyncState(for: snapshot.id)
+                self?.chartCache.removeValue(forKey: snapshot.id)
+                Task { @MainActor [weak self] in
+                    do {
+                        try await cloudClear?.value
+                        guard let self, cloudClear != nil, self.snapshot?.id == snapshot.id else { return }
+                        self.clearChartStateForNewSensor()
+                    } catch { self?.errorPresenter.present(error: error) }
+                }
+            }, failure: { [weak self] error in
+                self?.errorPresenter.present(error: error)
+            }, completion: { [weak self] in
+                self?.activityPresenter.dismiss(immediately: true)
+            })
     }
 
     func viewDidConfirmAbortSync(source: GraphHistoryAbortSyncSource) {
@@ -1753,7 +1762,8 @@ extension CardsGraphPresenter {
 
     func viewDidChangeGraphInteraction(active: Bool) {
         guard usesCloudSummaries else { return }
-        cloudGraph.setInteraction(active: active)
+        graphInteractionActive = active
+        cloudGraph.setInteraction(active: active || isUserScrolling)
     }
 
     private func refreshHistory() {

@@ -593,10 +593,6 @@ class CardsGraphViewController: UIViewController {
             minMaxAvgAction,
         ]
 
-        if usesCloudSummaries {
-            actions.removeAll { $0 === clearViewHistory }
-        }
-
         if chartModules.count > 2, !isLandscapeLayout {
             if chartsPerScreen > 1 {
                 actions.append(increaseChartSizeAction)

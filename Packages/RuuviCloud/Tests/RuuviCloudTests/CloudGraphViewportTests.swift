@@ -105,3 +105,48 @@ final class CloudGraphViewportTests: XCTestCase {
     }
 
 }
+
+extension CloudGraphViewportTests {
+    private func rawSeries(_ range: ClosedRange<Int64>, _ values: [(Int64, Double)]) throws -> CloudGraphSeries {
+        let query = try CloudGraphQuery(sensors: ["AA:BB:CC:DD:EE:FF"], since: range.lowerBound,
+                                       until: range.upperBound, metrics: [.temperature])
+        var sampler = CloudHistorySampler(query: query)
+        sampler.addPage(values.map { ($0.0, [.temperature: $0.1]) })
+        var result = sampler.series
+        result.loadedRanges = [range]
+        return result
+    }
+
+    func testRawDetailKeepsContinuousLineThroughBothViewportEdges() throws {
+        var viewport = CloudGraphViewport(overview: try rawSeries(0...864_000,
+            [(100, 20), (160, 21), (220, 22), (280, 23), (340, 24)]))
+        let request = try XCTUnwrap(viewport.move(to: 200...260))
+        XCTAssertTrue(viewport.accept(try rawSeries(200...260, [(220, 22)]), for: request))
+        let segments = viewport.segments(.temperature)
+        XCTAssertEqual(segments.count, 1, "A detail boundary is not a gap in the measurements")
+        XCTAssertEqual(segments.flatMap { $0 }.map(\.timestamp), [100, 160, 220, 280, 340])
+        let statistics = try XCTUnwrap(viewport.statistics(.temperature, in: 200...260))
+        XCTAssertEqual(statistics.min, 22, "Context outside the viewport must not enter its statistics")
+        XCTAssertEqual(statistics.max, 22)
+    }
+
+    func testRawDetailPreservesActualGapsAndUndownloadedIslands() throws {
+        var overview = try rawSeries(0...30_000, [(100, 20), (160, 21), (10_000, 22), (10_060, 23)])
+        var viewport = CloudGraphViewport(overview: overview)
+        let request = try XCTUnwrap(viewport.move(to: 9_980...10_020))
+        XCTAssertTrue(viewport.accept(try rawSeries(9_980...10_020, [(10_000, 22)]), for: request))
+        XCTAssertEqual(viewport.segments(.temperature).map { $0.map(\.timestamp) }, [[100, 160], [10_000, 10_060]])
+        overview.loadedRanges = [0...160, 10_000...30_000]
+        viewport = CloudGraphViewport(overview: overview)
+        XCTAssertEqual(viewport.segments(.temperature).count, 2)
+    }
+
+    func testRawDetailJoinsAContinuousDownsampledOverviewEvenAcrossWideDrawingIntervals() throws {
+        let readings: [(Int64, Double)] = stride(from: Int64(0), through: 864_000, by: 60).map { ($0, 20) }
+        var viewport = CloudGraphViewport(overview: try rawSeries(0...864_000, readings))
+        let request = try XCTUnwrap(viewport.move(to: 431_970...432_030))
+        XCTAssertTrue(viewport.accept(try rawSeries(431_970...432_030, [(432_000, 20)]), for: request))
+        XCTAssertEqual(viewport.segments(.temperature).count, 1)
+        XCTAssertLessThanOrEqual(viewport.segments(.temperature).flatMap { $0 }.count, 401)
+    }
+}

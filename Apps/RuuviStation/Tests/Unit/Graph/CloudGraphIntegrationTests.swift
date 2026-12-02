@@ -507,9 +507,11 @@ private final class CoalescedGraphPan: UIPanGestureRecognizer {
     var testState: UIGestureRecognizer.State = .possible
     var testTouches = 0
     var testTranslation = CGPoint.zero
+    var testVelocity = CGPoint.zero
     override var state: UIGestureRecognizer.State { get { testState } set { testState = newValue } }
     override var numberOfTouches: Int { testTouches }
     override func translation(in view: UIView?) -> CGPoint { testTranslation }
+    override func velocity(in view: UIView?) -> CGPoint { testVelocity }
 }
 
 private final class GraphPanDelegate: NSObject, CardsGraphInternalViewDelegate {
@@ -605,4 +607,144 @@ extension CloudGraphIntegrationTests {
         XCTAssertTrue(statistics.isAccessibilityElement)
     }
 
+}
+
+
+extension CloudGraphIntegrationTests {
+    func testClearViewRemainsAvailableInCloudAndLocalGraphMenus() throws {
+        let controller = CardsGraphViewController(output: GraphTestOutput(), settings: RuuviLocalSettingsUserDefaults())
+        controller.loadViewIfNeeded()
+        for limit: Int? in [nil, 1096 * 24] {
+            controller.setCloudHistoryLimit(hours: limit)
+            let buttons: [UIButton] = Self.descendants(controller.view)
+            let menu = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier == "history-actions" }?.menu)
+            XCTAssertEqual(menu.children.compactMap { ($0 as? UIAction)?.title }.filter { $0 == RuuviLocalization.clearView }.count, 1)
+        }
+    }
+
+    func testHorizontalZoomAllowsVerticalScrollingThroughCharts() throws {
+        let chart = CardsGraphInternalView(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
+        chart.data = LineChartData(dataSet: LineChartDataSet(entries: [ChartDataEntry(x: 0, y: 10), ChartDataEntry(x: 1000, y: 20)]))
+        chart.notifyDataSetChanged(); chart.layoutIfNeeded()
+        chart.zoom(scaleX: 8, scaleY: 1, x: 0, y: 0)
+        let pan = CoalescedGraphPan()
+        pan.testTouches = 1; pan.testVelocity = CGPoint(x: 10, y: -300)
+        XCTAssertFalse(chart.gestureRecognizerShouldBegin(pan), "X-only zoom must leave vertical drags to the outer scroll view")
+        XCTAssertEqual(chart.viewPortHandler.scaleX, 8, accuracy: 0.01)
+    }
+
+    func testProgressivePlotUpdatesKeepTheZoomAndPanMatrix() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let controller = CardsGraphViewController(output: GraphTestOutput(), settings: settings)
+        controller.measurementService = RuuviServiceMeasurementImpl(settings: settings, emptyValueString: "—", percentString: "%")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        let variant = MeasurementDisplayVariant(type: .temperature)
+        controller.createChartViews(from: [variant])
+        func model(_ count: Int) -> RuuviGraphViewDataModel {
+            let entries = (0..<count).map { ChartDataEntry(x: Double($0) * 1000, y: Double($0 % 20)) }
+            let model = RuuviGraphViewDataModel(upperAlertValue: nil, variant: variant,
+                chartData: LineChartData(dataSet: LineChartDataSet(entries: entries)), lowerAlertValue: nil)
+            model.timelineRange = 0...Double(1096 * 86400)
+            return model
+        }
+        controller.setChartViewData(from: [model(100)], settings: settings)
+        controller.view.layoutIfNeeded()
+        let chart = try XCTUnwrap((Self.descendants(controller.view) as [CardsGraphInternalView]).first)
+        chart.zoom(scaleX: 8, scaleY: 1, x: 80, y: 100)
+        let before = chart.viewPortHandler.touchMatrix
+        for count in [150, 200, 250] {
+            controller.setChartViewData(from: [model(count)], settings: settings, preservingViewport: true)
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(chart.viewPortHandler.touchMatrix.a, before.a, accuracy: 0.001)
+            XCTAssertEqual(chart.viewPortHandler.touchMatrix.tx, before.tx, accuracy: 0.1)
+        }
+    }
+}
+
+extension CloudGraphIntegrationTests {
+    func testTenDayCachedGraphMaximumZoomPanAndZoomOutDoNotDownloadAgain() async throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let output = GraphTestOutput()
+        let controller = CardsGraphViewController(output: output, settings: settings)
+        controller.measurementService = RuuviServiceMeasurementImpl(settings: settings, emptyValueString: "—", percentString: "%")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 440, height: 956))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        let variants: [MeasurementDisplayVariant] = [.init(type: .temperature), .init(type: .humidity), .init(type: .pressure)]
+        controller.createChartViews(from: variants)
+        let source = TenDayZoomHistorySource()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var downloadUpdates = 0
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "ten-day-zoom" },
+            cache: CloudHistoryPageCache(directory: root), changed: { viewport, preserving in
+                let models = variants.compactMap { CloudGraphAdapter.model(viewport: viewport, variant: $0, settings: settings) }
+                controller.setChartViewData(from: models, settings: settings, preservingViewport: preserving)
+                controller.view.layoutIfNeeded()
+            }, progress: { if $0 != nil { downloadUpdates += 1 } },
+            failed: { _, _ in XCTFail("Synthetic history failed") }, isVisible: { true }, clock: { now })
+        defer { loader.stop(clear: true) }
+        output.paginatedLoader = loader
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 240, metrics: [.temperature, .humidity, .pressure],
+            decode: { row, _ in [.temperature: 20 + Double(row.timestamp % 60), .humidity: 50, .pressure: 101_325] })
+        func settled() async throws {
+            for _ in 0..<500 {
+                if loader.viewport?.historyLoading == false && loader.viewport?.pending == nil { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTFail("Synthetic zoom did not settle")
+        }
+        try await settled()
+        let originalCalls = await source.calls
+        let originalProgress = downloadUpdates
+        XCTAssertGreaterThan(originalCalls, 2, "Exercise real multi-page coverage")
+        let timeline = try XCTUnwrap(loader.viewport?.timeline)
+        let charts: [CardsGraphInternalView] = Self.descendants(controller.view)
+        XCTAssertEqual(charts.count, 3)
+        let chart = try XCTUnwrap(charts.first)
+        for offset in [4 * 86400 + 30, 4 * 86400 + 90, 4 * 86400 + 600] {
+            loader.setInteraction(active: true)
+            for chart in charts {
+                let scale = Double(timeline.until - timeline.since) / 60
+                let translation = -Double(offset) / Double(timeline.until - timeline.since)
+                    * chart.viewPortHandler.contentWidth * scale
+                chart.viewPortHandler.refresh(newMatrix: .init(a: scale, b: 0, c: 0, d: 1, tx: translation, ty: 0),
+                                              chart: chart, invalidate: false)
+            }
+            loader.move(to: chart.lowestVisibleX...chart.highestVisibleX)
+            loader.setInteraction(active: false)
+            try await settled()
+            XCTAssertEqual(chart.highestVisibleX - chart.lowestVisibleX, 60, accuracy: 0.001)
+            XCTAssertFalse(try XCTUnwrap(loader.viewport).segments(.temperature).isEmpty)
+        }
+        for _ in 0..<3 {
+            loader.setInteraction(active: true)
+            for chart in charts { chart.fitScreen() }
+            loader.move(to: chart.lowestVisibleX...chart.highestVisibleX)
+            loader.setInteraction(active: false)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertFalse(try XCTUnwrap(loader.viewport).isZoomed)
+            XCTAssertNil(loader.viewport?.pending)
+        }
+        let calls = await source.calls
+        XCTAssertEqual(calls, originalCalls, "Cached pan/zoom and the zoom-out limit must make no cloud request")
+        XCTAssertEqual(downloadUpdates, originalProgress, "Cache-only refinement must not display cloud download progress")
+    }
+}
+
+private actor TenDayZoomHistorySource {
+    private(set) var calls = 0
+    func load(_ query: CloudHistoryPageQuery) -> CloudHistoryPage {
+        calls += 1
+        let latest = query.until / 60 * 60
+        let times = stride(from: latest, through: query.since, by: -60).prefix(CloudHistoryPageQuery.pageSize)
+        return CloudHistoryPage(sensor: query.sensor, measurements: times.map {
+            CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: nil)
+        })
+    }
 }

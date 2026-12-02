@@ -92,7 +92,7 @@ final class PaginatedGraphGestureTests: XCTestCase {
         XCTAssertNil(loader.viewport?.detail)
     }
 
-    func testAnInterruptedOverviewStillResumesMissingPagesAfterAGesture() async throws {
+    func testUnchangedOverviewContinuesItsInFlightPageThroughAGesture() async throws {
         let paused = expectation(description: "sparse request started")
         let finished = expectation(description: "resumed overview complete")
         let source = GestureHistorySource(blockSecondRequest: { paused.fulfill() })
@@ -114,7 +114,7 @@ final class PaginatedGraphGestureTests: XCTestCase {
         loader.setInteraction(active: false)
         await fulfillment(of: [finished], timeout: 3)
         let requests = await source.requests
-        XCTAssertGreaterThanOrEqual(requests.count, 3)
+        XCTAssertEqual(requests.count, 2, "An unchanged gesture must not cancel and reissue the sparse page")
         XCTAssertTrue(try XCTUnwrap(loader.viewport).isLoaded(timeline.range))
     }
 }
@@ -127,7 +127,7 @@ private actor GestureHistorySource {
         requests.append(query)
         if requests.count == 2, let blockSecondRequest {
             blockSecondRequest()
-            try await Task.sleep(nanoseconds: 10_000_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
         return CloudHistoryPage(sensor: query.sensor, measurements: [])
     }
