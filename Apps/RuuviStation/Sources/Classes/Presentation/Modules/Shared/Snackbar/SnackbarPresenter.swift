@@ -45,7 +45,9 @@ final class SnackbarPresenter: NSObject {
 
     @discardableResult
     func show(message: String, in view: UIView, accessibilityIdentifier: String = "snackbar-message") -> Bool {
-        guard messageView == nil, view.window != nil,
+        // `UIView.window` is nil for a window itself, so a window host is checked for visibility instead.
+        let isOnScreen = (view as? UIWindow).map { !$0.isHidden } ?? (view.window != nil)
+        guard messageView == nil, isOnScreen,
               UIApplication.shared.applicationState == .active else { return false }
         let snackbar = SnackbarView(message: message)
         snackbar.accessibilityIdentifier = accessibilityIdentifier

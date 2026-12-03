@@ -126,6 +126,39 @@ final class SnackbarPresenterTests: XCTestCase {
         }
     }
 
+    func testDeviceClockWarningSpansWindowWhileSideMenuIsOpen() async throws {
+        let root = try XCTUnwrap(window.rootViewController)
+        let menu = UIViewController()
+        menu.modalPresentationStyle = .custom
+        let transition = MenuTableTransitioningDelegate(
+            manager: MenuTableTransitionManager(container: root, menu: menu)
+        )
+        menu.transitioningDelegate = transition
+        let presented = expectation(description: "Menu presented")
+        root.present(menu, animated: false) { presented.fulfill() }
+        await fulfillment(of: [presented], timeout: 5)
+        XCTAssertLessThan(menu.view.frame.width, window.bounds.width)
+
+        let sceneDelegate = SceneDelegate()
+        sceneDelegate.window = window
+        sceneDelegate.showDeviceClockWarning()
+        window.layoutIfNeeded()
+
+        // Last window subview: above the menu's presentation container, not inside the menu.
+        let message = try XCTUnwrap(window.subviews.last as? SnackbarView)
+        XCTAssertEqual(message.accessibilityIdentifier, "device-clock-warning")
+        XCTAssertFalse(message.isDescendant(of: menu.view))
+        let safeArea = window.safeAreaLayoutGuide.layoutFrame
+        XCTAssertEqual(message.frame.minX, safeArea.minX + 12, accuracy: 0.1)
+        XCTAssertEqual(message.frame.maxX, safeArea.maxX - 12, accuracy: 0.1)
+        XCTAssertFalse(SnackbarPresenter(animationDuration: 0).show(message: "Hidden", in: UIWindow()))
+
+        message.removeFromSuperview()
+        let dismissed = expectation(description: "Menu dismissed")
+        root.dismiss(animated: false) { dismissed.fulfill() }
+        await fulfillment(of: [dismissed], timeout: 5)
+    }
+
     func testSnackbarRendersWithBrandColorsInLightAndDarkAppearance() throws {
         for style in [UIUserInterfaceStyle.light, .dark] {
             window.overrideUserInterfaceStyle = style

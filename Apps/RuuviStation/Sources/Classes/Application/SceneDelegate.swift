@@ -74,20 +74,26 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
+extension SceneDelegate {
+    /// The warning is app-wide, so it is hosted on the window. The top-most screen can be
+    /// narrower than the window (the side menu), which would squeeze the message into it.
+    func showDeviceClockWarning() {
+        guard let window else { return }
+        deviceClockSnackbar.show(
+            message: RuuviLocalization.deviceTimeSetManually,
+            in: window,
+            accessibilityIdentifier: "device-clock-warning"
+        )
+    }
+}
+
 private extension SceneDelegate {
     func checkDeviceClock(in scene: UIScene) {
         guard deviceClockCheckTask == nil else { return }
         deviceClockCheckTask = Task { [weak self, weak scene] in
             guard await DeviceClockCheck.isClockSkewed(), !Task.isCancelled,
-                  let self, scene?.activationState == .foregroundActive,
-                  let root = window?.rootViewController,
-                  let host = UIApplication.shared.topViewController(root)?.viewIfLoaded else { return }
-
-            deviceClockSnackbar.show(
-                message: RuuviLocalization.deviceTimeSetManually,
-                in: host,
-                accessibilityIdentifier: "device-clock-warning"
-            )
+                  let self, scene?.activationState == .foregroundActive else { return }
+            showDeviceClockWarning()
         }
     }
 
