@@ -35,6 +35,7 @@ class CardsGraphInternalView: LineChartView {
     var graphInteractionChanged: ((Bool) -> Void)?
     var graphViewportChanged: ((ClosedRange<Double>) -> Void)?
     private var graphGestures = Set<ObjectIdentifier>()
+    var isGraphInteracting: Bool { !graphGestures.isEmpty }
     private var lastReportedGraphRange: ClosedRange<Double>?
     private var indirectPanTranslation: CGPoint?
 
@@ -465,7 +466,7 @@ extension CardsGraphInternalView {
         showAll: Bool,
         timelineRange: ClosedRange<Double>? = nil
     ) {
-        let axisRenderer = CustomXAxisRenderer(
+        let axisRenderer = xAxisRenderer as? CustomXAxisRenderer ?? CustomXAxisRenderer(
             from: 0,
             viewPortHandler: viewPortHandler,
             axis: xAxis,

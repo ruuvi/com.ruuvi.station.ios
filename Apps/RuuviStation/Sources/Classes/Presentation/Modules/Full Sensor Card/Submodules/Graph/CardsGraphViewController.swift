@@ -1354,7 +1354,7 @@ extension CardsGraphViewController {
         view.underlyingView.upperAlertValue = data.upperAlertValue
         view.setSettings(settings: settings)
         view.localize()
-        if !preservingViewport || !hadEntries || (data.timelineRange != nil && view.underlyingView.viewPortHandler.scaleY <= 1) {
+        if !preservingViewport || !hadEntries || (data.timelineRange != nil && !view.underlyingView.isGraphInteracting && view.underlyingView.viewPortHandler.scaleY <= 1) {
             // Overview means can hide peaks. Reserve the server's full extrema so
             // finer detail does not get clipped when preserving the user's Y scale.
             let extrema = data.timelineRange.flatMap { data.summaryStatistics?($0) }

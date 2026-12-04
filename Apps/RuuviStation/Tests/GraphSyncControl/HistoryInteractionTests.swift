@@ -234,3 +234,60 @@ private actor InteractionHistorySource {
         return CloudHistoryPage(sensor: query.sensor, measurements: [])
     }
 }
+
+
+extension HistoryInteractionTests {
+    func testThreeYearPanningUsesPreparedNeighborsWithoutCloudDuringGesture() async throws {
+        let now: Int64 = 1_900_000_000
+        let source = BufferedHistorySource(now: now)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "buffered" },
+            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
+            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true },
+            clock: { Date(timeIntervalSince1970: Double(now)) })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "FA:00:00:00:00:01", hours: 1096*24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
+        await eventually { await source.blocked }
+        let beforeZoom = await source.calls.count
+        let lower = now - 10*86400
+        loader.move(to: Double(lower)...Double(lower+3600))
+        await eventually { loader.viewport?.contexts.contains { ($0.loadedRanges ?? []).contains { $0.lowerBound < lower && $0.upperBound > lower+3600 } } == true }
+        let beforePan = await source.calls.count
+        loader.setInteraction(active: true)
+        loader.move(to: Double(lower+900)...Double(lower+4500))
+        let samples = try XCTUnwrap(loader.viewport).segments(.temperature).flatMap { $0 }
+        XCTAssertTrue(samples.contains { $0.timestamp <= lower+900 })
+        XCTAssertTrue(samples.contains { $0.timestamp >= lower+4500 })
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let duringPan = await source.calls.count
+        XCTAssertEqual(beforePan, duringPan, "Only cached preparation may run while touching")
+        loader.setInteraction(active: false)
+        await eventually { loader.viewport?.detail?.since == lower+900 && loader.viewport?.pending == nil }
+        let viewport = try XCTUnwrap(loader.viewport)
+        XCTAssertLessThanOrEqual(viewport.contexts.count, 2)
+        XCTAssertTrue(viewport.contexts.allSatisfy { $0.samples(.temperature).count <= 1200 })
+        XCTAssertEqual(viewport.statistics(.temperature, in: Double(lower+900)...Double(lower+4500))?.mean, 20)
+        let calls = await source.calls
+        XCTAssertTrue(calls.dropFirst(beforeZoom).allSatisfy { $0.until - $0.since <= 10803 })
+    }
+}
+
+private actor BufferedHistorySource {
+    let now: Int64
+    var calls: [CloudHistoryPageQuery] = []
+    var blocked = false
+    init(now: Int64) { self.now = now }
+    func load(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+        calls.append(query)
+        if query.until-query.since > 86400 {
+            blocked = true
+            try await Task.sleep(nanoseconds: 60_000_000_000)
+            try Task.checkCancellation()
+        }
+        let rows = stride(from: query.until, through: query.since, by: -60).prefix(1500).map {
+            CloudHistoryPage.Reading(timestamp: $0, data: "14", rssi: nil)
+        }
+        return CloudHistoryPage(sensor: query.sensor, measurements: Array(rows))
+    }
+}

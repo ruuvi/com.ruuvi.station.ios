@@ -21,6 +21,8 @@ public enum CloudHistoryStream {
         public let since: Int64
         public let started: Date
         public var networkSince: Int64?
+        public var cacheOnly = false
+        public var renderPoints = 400
         public init(recentHours: Int? = nil, now: Date = Date()) {
             since = recentHours.map { Int64(now.timeIntervalSince1970) - Int64($0) * 3600 } ?? .max
             started = now
@@ -37,12 +39,12 @@ public enum CloudHistoryStream {
             let task = Task.detached(priority: .userInitiated) {
                 do {
                     guard query.sensors.count == 1 else { throw CloudGraphError.invalid("Expected one history sensor.") }
-                    let savedPreview = previewKey.flatMap { cache.previews.read(scope: scope, key: $0, query: query) }
+                    let savedPreview = (refresh?.cacheOnly == true ? nil : previewKey).flatMap { cache.previews.read(scope: scope, key: $0, query: query) }
                     if let saved = savedPreview {
                         continuation.yield(CloudHistoryProgress(series: saved, completedFraction: 0, complete: false,
                             readings: 0, networkPages: 0, cachedPages: 0, downloading: false, preview: true))
                     }
-                    var run = Run(query: query, split: Int64(now.timeIntervalSince1970) - 86400)
+                    var run = Run(query: query, split: Int64(now.timeIntervalSince1970) - 86400, renderPoints: refresh?.renderPoints ?? 400)
                     run.displayPreview = savedPreview
                     var preview = run
                     var hasStaleRecent = false
@@ -92,7 +94,7 @@ public enum CloudHistoryStream {
                         }
                     }
                     run.networkTotal = requests.reduce(0) { $0 + $1.until - $1.since + 1 }
-                    for request in requests {
+                    for request in refresh?.cacheOnly == true ? [] : requests {
                         run.downloading = true
                         run.publish(to: continuation, force: true)
                         try await pageLoader.pages(request) { page, request, covered in
@@ -105,7 +107,7 @@ public enum CloudHistoryStream {
                             if !refreshingRecent { run.publish(to: continuation, force: run.networkPages == 1) }
                         }
                     }
-                    if let previewKey {
+                    if let previewKey, refresh?.cacheOnly != true {
                         var series = run.summary.series
                         series.loadedRanges = run.combinedCoverage.ranges
                         series.history?.statisticsPartial = !run.combinedCoverage.missing(in: query.since...query.until).isEmpty
@@ -136,8 +138,8 @@ public enum CloudHistoryStream {
             return combined
         }
         var lastPublish: TimeInterval = 0
-        init(query: CloudGraphQuery, split: Int64) {
-            self.query = query; self.split = split; summary = CloudHistorySampler(query: query)
+        init(query: CloudGraphQuery, split: Int64, renderPoints: Int) {
+            self.query = query; self.split = split; summary = CloudHistorySampler(query: query, maximumPoints: renderPoints)
         }
         func lane(_ mode: CloudHistoryPageQuery.Mode) -> ClosedRange<Int64>? {
             let lower = mode == .dense ? max(query.since, split + 1) : query.since

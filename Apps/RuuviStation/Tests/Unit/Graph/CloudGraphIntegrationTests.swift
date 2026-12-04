@@ -666,6 +666,14 @@ extension CloudGraphIntegrationTests {
 
 extension CloudGraphIntegrationTests {
     func testTenDayCachedGraphMaximumZoomPanAndZoomOutDoNotDownloadAgain() async throws {
+        try await cachedGraphJourney(days: 10, spacing: 60)
+    }
+
+    func testThreeYearCachedGraphMaximumZoomPanAndZoomOutDoNotDownloadAgain() async throws {
+        try await cachedGraphJourney(days: 1096, spacing: 3600)
+    }
+
+    private func cachedGraphJourney(days: Int, spacing: Int64) async throws {
         let settings = RuuviLocalSettingsUserDefaults()
         let output = GraphTestOutput()
         let controller = CardsGraphViewController(output: output, settings: settings)
@@ -676,7 +684,7 @@ extension CloudGraphIntegrationTests {
         controller.setCloudHistoryLimit(hours: 1096 * 24)
         let variants: [MeasurementDisplayVariant] = [.init(type: .temperature), .init(type: .humidity), .init(type: .pressure)]
         controller.createChartViews(from: variants)
-        let source = TenDayZoomHistorySource()
+        let source = TenDayZoomHistorySource(spacing: spacing)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let now = Date(timeIntervalSince1970: 2_000_000_000)
@@ -690,7 +698,7 @@ extension CloudGraphIntegrationTests {
             failed: { _, _ in XCTFail("Synthetic history failed") }, isVisible: { true }, clock: { now })
         defer { loader.stop(clear: true) }
         output.paginatedLoader = loader
-        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 240, metrics: [.temperature, .humidity, .pressure],
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: days * 24, metrics: [.temperature, .humidity, .pressure],
             decode: { row, _ in [.temperature: 20 + Double(row.timestamp % 60), .humidity: 50, .pressure: 101_325] })
         func settled() async throws {
             for _ in 0..<500 {
@@ -739,12 +747,50 @@ extension CloudGraphIntegrationTests {
 
 private actor TenDayZoomHistorySource {
     private(set) var calls = 0
+    let spacing: Int64
+    init(spacing: Int64) { self.spacing = spacing }
     func load(_ query: CloudHistoryPageQuery) -> CloudHistoryPage {
         calls += 1
-        let latest = query.until / 60 * 60
-        let times = stride(from: latest, through: query.since, by: -60).prefix(CloudHistoryPageQuery.pageSize)
+        let latest = query.until / spacing * spacing
+        let times = stride(from: latest, through: query.since, by: -Int(spacing)).prefix(CloudHistoryPageQuery.pageSize)
         return CloudHistoryPage(sensor: query.sensor, measurements: times.map {
             CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: nil)
         })
+    }
+}
+
+
+extension CloudGraphIntegrationTests {
+    func testMinuteLabelsRemainVisibleBetweenCalendarBoundaries() {
+        let chart = CardsGraphInternalView(frame: CGRect(x: 0, y: 0, width: 400, height: 260))
+        let renderer = CustomXAxisRenderer(from: 0, viewPortHandler: chart.viewPortHandler,
+                                          axis: chart.xAxis, transformer: chart.getTransformer(forAxis: .left))
+        for step in 0..<120 {
+            let start = 1743292800.0 + Double(step)
+            renderer.computeAxisValues(min: start, max: start + 45)
+            XCTAssertFalse(chart.xAxis.entries.isEmpty)
+        }
+    }
+
+    func testHourlyLabelsStayVisibleAndKeepSpacingThroughoutPans() {
+        for name in ["UTC", "Europe/Helsinki", "Asia/Dhaka", "Asia/Kathmandu", "America/New_York"] {
+            let chart = CardsGraphInternalView(frame: CGRect(x: 0,y: 0,width: 400,height: 260))
+            chart.viewPortHandler.setChartDimens(width: 400,height: 260)
+            chart.xAxis.labelCount = 4
+            let renderer = CustomXAxisRenderer(from: 0,viewPortHandler: chart.viewPortHandler,axis: chart.xAxis,transformer: chart.getTransformer(forAxis: .left))
+            renderer.calendar.timeZone = TimeZone(identifier: name)!
+            var spacing: Double?
+            for step in 0..<100 {
+                let start = 1743292800.0 + Double(step)*30
+                renderer.computeAxisValues(min: start,max: start+9000)
+                let ticks = chart.xAxis.entries
+                XCTAssertGreaterThanOrEqual(ticks.count,2,"No visible labels in \(name)")
+                if ticks.count >= 2 {
+                    let interval = ticks[1]-ticks[0]
+                    if let spacing { XCTAssertEqual(interval,spacing,accuracy: 0.001) }
+                    spacing = interval
+                }
+            }
+        }
     }
 }

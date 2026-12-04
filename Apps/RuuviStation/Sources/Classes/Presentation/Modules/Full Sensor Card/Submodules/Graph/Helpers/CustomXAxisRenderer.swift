@@ -5,6 +5,10 @@ import UIKit
 public final class CustomXAxisRenderer: XAxisRenderer {
     private var from: TimeInterval = 0
     var calendar = Calendar.autoupdatingCurrent
+    private var layoutRange = 0.0
+    private var layoutWidth: CGFloat = 0
+    private var layoutInterval: TimeInterval?
+    private var layoutEnvironment = ""
 
     // Cover the full retained history as well as zoomed views.
     private let intervals: [TimeInterval] = [
@@ -36,17 +40,29 @@ public final class CustomXAxisRenderer: XAxisRenderer {
         let firstIndex = intervals.indices.min {
             abs(intervals[$0] - targetInterval) < abs(intervals[$1] - targetInterval)
         } ?? 0
+        let environment = "\(range >= 365 * 86400)|\(calendar.timeZone.identifier)|\(Locale.current.identifier)|\(axis.labelFont)|\(axis.labelCount)"
+        let sameScale = layoutInterval != nil && abs(range - layoutRange) <= layoutRange * 0.02 &&
+            layoutWidth == viewPortHandler.contentWidth && layoutEnvironment == environment
+        if sameScale, let interval = layoutInterval {
+            (axis.valueFormatter as? XAxisValueFormatter)?.tickInterval = interval
+            axis.entries = ticks(min: min, max: max, interval: interval)
+            if axis.entries.isEmpty { axis.entries = [min] }
+            computeSize()
+            return
+        }
         for interval in intervals[firstIndex...] {
             (axis.valueFormatter as? XAxisValueFormatter)?.tickInterval = interval
             let entries = ticks(min: min, max: max, interval: interval)
             if entries.count <= axis.labelCount, labelsFit(entries, min: min, range: range) {
                 axis.entries = entries
+                layoutInterval = interval; layoutRange = range
+                layoutWidth = viewPortHandler.contentWidth; layoutEnvironment = environment
                 break
             }
         }
 
         // A deeply zoomed view may contain no minute boundary.
-        if axis.entries.isEmpty, range < 60 {
+        if axis.entries.isEmpty {
             axis.entries = [min]
         }
         computeSize()
@@ -121,6 +137,17 @@ public final class CustomXAxisRenderer: XAxisRenderer {
         guard viewPortHandler.contentWidth > 0 else { return true }
         let attributes: [NSAttributedString.Key: Any] = [.font: axis.labelFont]
         let angle = Double(axis.labelRotationAngle) * .pi / 180
+        if entries.count > 1 {
+            let probes = (1...12).compactMap { calendar.date(from: DateComponents(year: 2026, month: $0, day: 28)) } +
+                (0...23).compactMap { calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: $0)) }
+            let widest = probes.map { date -> Double in
+                let label = axis.valueFormatter?.stringForValue(date.timeIntervalSince1970 - from, axis: axis) ?? ""
+                let size = (label as NSString).size(withAttributes: attributes)
+                return abs(Double(size.width) * cos(angle)) + abs(Double(size.height) * sin(angle))
+            }.max() ?? 0
+            let spacing = zip(entries, entries.dropFirst()).map { ($1-$0) / range * Double(viewPortHandler.contentWidth) }.min() ?? 0
+            if spacing < widest + 12 { return false }
+        }
         var previousRight: Double?
         for entry in entries {
             let label = axis.valueFormatter?.stringForValue(entry, axis: axis) ?? ""

@@ -19,6 +19,10 @@ final class PaginatedCloudGraphLoader {
     private var generation = UUID()
     private var overviewTask: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
+    private var contextTask: Task<Void, Never>?
+    private var contextID = UUID()
+    private var contextNetwork = false
+    private var contextWindow: CloudGraphViewport.Window?
     private var timer: Timer?
     private var interactionActive = false
     private var latestRange: ClosedRange<Double>?
@@ -41,10 +45,11 @@ final class PaginatedCloudGraphLoader {
         self.load = load; self.scope = scope; self.cache = cache
         self.changed = changed; self.progress = progress; self.failed = failed; self.isVisible = isVisible
     }
-    deinit { overviewTask?.cancel(); detailTask?.cancel(); timer?.invalidate() }
+    deinit { contextTask?.cancel(); overviewTask?.cancel(); detailTask?.cancel(); timer?.invalidate() }
 
     func stop(clear: Bool = false) {
         generation = UUID()
+        contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil
         overviewTask?.cancel(); overviewTask = nil
         detailTask?.cancel(); detailTask = nil
         timer?.invalidate(); timer = nil
@@ -101,6 +106,7 @@ final class PaginatedCloudGraphLoader {
     func setInteraction(active: Bool) {
         guard interactionActive != active else { return }
         interactionActive = active
+        if active && contextNetwork { contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil }
         // Keep the page producer and its progress alive. Only a changed horizontal
         // window invalidates a request; vertical scrolling does not restart it.
         if !active {
@@ -109,17 +115,19 @@ final class PaginatedCloudGraphLoader {
             } else if !overviewComplete { fetchOverview() }
             if pendingDisplay, let viewport { pendingDisplay = false; changed(viewport, true) }
             if overviewTask == nil, detailTask == nil, timer?.isValid != true { scheduleRefresh() }
+            if detailTask == nil, detailComplete { prepareContext(network: true) }
         }
     }
 
     func clear() -> Task<Void, Error> {
         let scope = currentScope, sensor = query?.sensors.first
-        let overview = overviewTask, detail = detailTask
+        let overview = overviewTask, detail = detailTask, context = contextTask
         stop(clear: true)
         let cache = cache
         return Task {
             await overview?.value
             await detail?.value
+            await context?.value
             if let scope, let sensor { try await cache.remove(scope: scope, sensor: sensor) }
         }
     }
@@ -131,8 +139,12 @@ final class PaginatedCloudGraphLoader {
         let wasZoomed = viewport.isZoomed
         let request = viewport.move(to: range, force: force)
         self.viewport = viewport
-        if previous != viewport.pending { detailTask?.cancel(); detailTask = nil }
+        if previous != viewport.pending {
+            detailTask?.cancel(); detailTask = nil
+            if contextNetwork { contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil }
+        }
         if !viewport.isZoomed {
+            contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil
             if overviewComplete {
                 // A cancelled detail request must not leave the retained overview
                 // looking unfinished or make a later metadata update restart it.
@@ -152,6 +164,7 @@ final class PaginatedCloudGraphLoader {
             return
         }
         overviewTask?.cancel(); overviewTask = nil
+        prepareContext()
         guard !interactionActive, let request, let query else { return }
         do {
             let detail = try CloudGraphQuery(sensors: query.sensors, since: request.window.since,
@@ -215,6 +228,7 @@ final class PaginatedCloudGraphLoader {
                 guard generation == self.generation else { return }
                 if request == nil { self.overviewTask = nil } else { self.detailTask = nil }
                 self.scheduleRefresh()
+                if request != nil { self.prepareContext(network: true) }
             } catch {
                 guard generation == self.generation, !Task.isCancelled else { return }
                 if let request { self.viewport?.fail(request); self.detailTask = nil }
@@ -246,6 +260,11 @@ final class PaginatedCloudGraphLoader {
         }
         let series = silent ? previous.map { update.series.preservingLoadedHistory($0) } ?? update.series : update.series
         if let request {
+            if !update.complete {
+                viewport?.historyLoading = true
+                progress(update.downloading ? update.completedFraction : nil)
+                return true
+            }
             guard viewport?.accept(series, for: request, complete: update.complete) == true else { return false }
             detailComplete = update.complete
         } else {
@@ -308,4 +327,65 @@ final class PaginatedCloudGraphLoader {
             self.refresh(silent: self.overviewComplete, reportFailure: false)
         }
     }
+}
+
+private extension PaginatedCloudGraphLoader {
+    /// At most one screen on each side, capped at one day per side. Cache
+    /// preparation can update drawing vertices during a gesture without changing
+    /// the viewport or Y scale. Network look-ahead always follows visible detail.
+    func prepareContext(network: Bool = false) {
+        guard let viewport, viewport.isZoomed, let query, let scope = currentScope, let decode else { return }
+        if network && (interactionActive || !detailComplete || detailTask != nil ||
+            viewport.detail?.since != viewport.visible.since || viewport.detail?.until != viewport.visible.until ||
+            viewport.detail?.history?.samples.values.contains(where: { !$0.isEmpty }) != true) { return }
+        let visible = viewport.visible
+        let margin = min(86400, visible.until - visible.since + 1)
+        let window = CloudGraphViewport.Window(since: max(viewport.timeline.since, visible.since - margin),
+                                              until: min(viewport.timeline.until, visible.until + margin))
+        if viewport.contexts.contains(where: { item in
+            var ranges = CloudHistoryRanges()
+            for range in item.loadedRanges ?? [] { ranges.insert(range) }
+            return item.until - item.since <= (window.until - window.since) * 2 &&
+                item.since <= window.since && item.until >= window.until && ranges.missing(in: window.since...window.until).isEmpty
+        }) { return }
+        if contextTask != nil {
+            if !network || (contextNetwork && contextWindow == window) { return }
+            contextTask?.cancel()
+        }
+        guard let contextQuery = try? CloudGraphQuery(sensors: query.sensors, since: window.since, until: window.until, metrics: query.metrics) else { return }
+        contextID = UUID(); let id = contextID
+        contextWindow = window; contextNetwork = network
+        let generation = generation
+        var policy = CloudHistoryStream.Refresh()
+        policy.cacheOnly = !network; policy.renderPoints = 1200
+        contextTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.contextID == id { self.contextTask = nil } }
+            do {
+                if !network { try await Task.sleep(nanoseconds: 80_000_000) }
+                let stream = CloudHistoryStream.snapshots(query: contextQuery, scope: scope, cache: self.cache, now: self.clock(),
+                    decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
+                    refresh: policy, local: self.local, load: self.load, decode: decode)
+                for try await update in stream {
+                    try Task.checkCancellation()
+                    guard self.generation == generation, self.contextID == id, self.scope() == scope else { return }
+                    guard update.complete, self.viewport?.isZoomed == true,
+                          update.series.history?.samples.values.contains(where: { !$0.isEmpty }) == true else { continue }
+                    self.viewport?.retainContext(update.series)
+                    if let viewport = self.viewport { self.changed(viewport, true) }
+                }
+            } catch {
+                guard !Task.isCancelled, self.generation == generation, self.contextID == id else { return }
+                // Access revocation still clears history; ordinary speculative failures stay silent.
+                if let error = error as? CloudGraphError {
+                    switch error {
+                    case .unauthorized, .http(401, _), .http(403, _):
+                        self.handle(error, reportFailure: false)
+                    default: break
+                    }
+                }
+            }
+        }
+    }
+
 }

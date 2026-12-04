@@ -1,10 +1,11 @@
 import Foundation
 
-/// Keeps one overview and one detail response. A saved drawing preview may supply the initial overview.
+/// Keeps an overview, exact visible detail and two bounded neighboring drawings. A saved drawing preview may supply the initial overview.
 public struct CloudGraphViewport: Sendable {
     public struct Window: Equatable, Sendable {
         public let since: Int64
         public let until: Int64
+        public init(since: Int64, until: Int64) { self.since = since; self.until = until }
         public var range: ClosedRange<Double> { Double(since)...Double(until) }
     }
 
@@ -15,6 +16,7 @@ public struct CloudGraphViewport: Sendable {
 
     public private(set) var overview: CloudGraphSeries
     public private(set) var detail: CloudGraphSeries?
+    public private(set) var contexts: [CloudGraphSeries] = []
     public private(set) var visible: Window
     public var historyFailed = false
     public var historyLoading = false
@@ -67,6 +69,12 @@ public struct CloudGraphViewport: Sendable {
         return true
     }
 
+    public mutating func retainContext(_ series: CloudGraphSeries) {
+        guard series.sensor == overview.sensor, series.history != nil else { return }
+        contexts.removeAll { $0.since == series.since && $0.until == series.until }
+        contexts = Array(contexts.suffix(1)) + [series]
+    }
+
     public mutating func replaceOverview(_ series: CloudGraphSeries) {
         guard series.sensor == overview.sensor, series.since == overview.since, series.until == overview.until else { return }
         historyFailed = false
@@ -80,6 +88,28 @@ public struct CloudGraphViewport: Sendable {
     // Drop whole overview buckets that intersect the detail window. Keeping part of
     // their aggregate would double count observations or invent finer measurements.
     private var displaySeries: [CloudGraphSeries] {
+        if overview.history != nil {
+            // Finer prepared windows win, regardless of which request finished last.
+            let series = ([overview] + (isZoomed ? contexts : []) + (detail.map { [$0] } ?? [])).enumerated().sorted {
+                let a = $0.element.until - $0.element.since, b = $1.element.until - $1.element.since
+                return a == b ? $0.offset < $1.offset : a > b
+            }.map(\.element)
+            return series.enumerated().map { index, item in
+                var result = item
+                var excluded = CloudHistoryRanges()
+                for later in series.dropFirst(index + 1) {
+                    for range in later.loadedRanges ?? [later.since...later.until] { excluded.insert(range) }
+                }
+                result.loadedRanges = (item.loadedRanges ?? [item.since...item.until]).flatMap { excluded.missing(in: $0) }
+                if let history = item.history {
+                    result.history = CloudHistoryPlot(range: history.range,
+                        samples: history.samples.mapValues { rows in rows.filter { row in
+                            !excluded.ranges.contains { $0.contains(row.timestamp) }
+                        } }, totals: history.totals, counts: history.counts, statisticsPartial: history.statisticsPartial)
+                }
+                return result
+            }
+        }
         guard let detail else { return [overview] }
         let detailRanges = detail.loadedRanges ?? [detail.since...detail.until]
         let points = overview.points.filter { point in
@@ -155,9 +185,11 @@ public struct CloudGraphViewport: Sendable {
         // A reduced overview can have drawing vertices hours apart even when its
         // original readings were continuous. Preserve that known continuity at a
         // detail seam, instead of treating drawing distance as a measurement gap.
-        let continuous = Dictionary(grouping: overview.samples(metric), by: \.segment).values.compactMap { samples -> ClosedRange<Int64>? in
+        let continuous = ([overview] + contexts + (detail.map { [$0] } ?? [])).flatMap { series in
+            Dictionary(grouping: series.samples(metric), by: \.segment).values.compactMap { samples -> ClosedRange<Int64>? in
             guard let first = samples.first, let last = samples.last else { return nil }
             return first.timestamp...last.timestamp
+            }
         }
         var result: [[CloudGraphSample]] = []
         var previous: Located?
@@ -183,7 +215,7 @@ public struct CloudGraphViewport: Sendable {
     }
 
     public func hasMetric(_ metric: CloudGraphMetricName) -> Bool {
-        !overview.samples(metric).isEmpty || !(detail?.samples(metric).isEmpty ?? true)
+        !overview.samples(metric).isEmpty || !(detail?.samples(metric).isEmpty ?? true) || contexts.contains { !$0.samples(metric).isEmpty }
     }
 
     /// Partial values describe loaded readings in this window, not selected drawing vertices.

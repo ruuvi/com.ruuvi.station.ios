@@ -44,6 +44,8 @@ public struct CloudHistorySampler: Sendable {
         }
     }
     private struct Reduction: Sendable {
+        let maximumPoints: Int
+        var bucketCount: Int { (maximumPoints - 2) / 2 }
         var low: [Int: Point] = [:]
         var high: [Int: Point] = [:]
         var small: [Point]? = []
@@ -130,11 +132,14 @@ public struct CloudHistorySampler: Sendable {
             return (samples, CloudGraphStatistics(min: minimum, max: maximum, mean: average), count)
         }
     }
+    private let maximumPoints: Int
     private let query: CloudGraphQuery
     private var reductions: [CloudGraphMetricName: Reduction] = [:]
     public private(set) var readingCount = 0
 
-    public init(query: CloudGraphQuery) { self.query = query }
+    public init(query: CloudGraphQuery, maximumPoints: Int = 400) {
+        self.query = query; self.maximumPoints = min(1200, max(400, maximumPoints))
+    }
 
     /// Rows must belong to disjoint, validated page coverage. A page is sorted
     /// once, off the main thread; no per-measurement objects reach DGCharts.
@@ -146,7 +151,7 @@ public struct CloudHistorySampler: Sendable {
                 guard let value = values[metric], value.isFinite else { return nil }
                 return Point(time: time, value: value)
             }
-            reductions[metric, default: Reduction()].add(points, range: query.since...query.until)
+            reductions[metric, default: Reduction(maximumPoints: maximumPoints)].add(points, range: query.since...query.until)
         }
     }
 

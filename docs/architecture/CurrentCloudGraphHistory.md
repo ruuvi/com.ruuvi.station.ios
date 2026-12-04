@@ -763,3 +763,41 @@ configuration or full three-year export benchmark was requested for this fix. Th
 in place on the booted iPhone 18 Pro. `git diff --check` passed; SwiftLint had no
 serious violations (existing/style warnings remain). No backend, commit or push was
 made in this follow-up.
+
+## Buffered pan and zoom (December 2026)
+
+Timestamp spacing stays fixed during a pan at the same scale. Android now generates
+its ticks in local calendar time, including fractional-hour time zones, instead of
+shifting a short UTC grid outside the visible range. Both apps size labels against
+a stable set of time/date strings and retain at least one label at minute zoom.
+
+The exact visible detail remains separate from drawing context. After visible
+history finishes, the app prepares and, where needed, downloads one neighboring
+viewport on each side, capped at one day per side and clamped to the selected
+history window. At most two context drawings are retained, each limited to 1,200
+actual readings per metric. Overview and visible detail retain their 400-point
+budgets. These are extrema-preserving drawing samples, not averaged measurements.
+Statistics and exports continue to use eligible raw readings for their own range.
+
+During a gesture, only cached neighboring pages are prepared (80 ms coalescing).
+Network look-ahead is cancelled immediately when interaction resumes or the
+selection changes. Visible requests take priority after the existing 200 ms
+settling delay; speculative requests never show an extra Downloading cycle.
+A transient prefetch failure is silent and does not mark missing history as loaded;
+loss of authorization still clears displayed history. Clear, navigation and
+backgrounding cancel this work too. Stored coverage prevents redundant downloads.
+
+Finer prepared data replaces coarser drawing data only where its coverage is
+known. Real gaps remain gaps, and the shipped line/fill/dot/alert style is retained.
+A context update preserves the current X transform and active gesture's Y scale.
+Returning to the full timeline uses the retained overview. History outside the
+prepared neighbor range can still need file preparation or a network request;
+this does not promise instant data after an arbitrary jump into uncached history.
+
+Validation for this change: 18 viewport/sampling tests and 18 loader/toolbar tests
+passed on the existing iOS 18.6 simulator. The existing iPhone 18 Pro simulator
+passed 24 hosted graph/style/gesture tests (one live-backend test skipped), including
+ten-day and 1,096-day cached timelines at minute zoom, three pans, repeated full
+zoom-out without extra requests/progress, vertical-scroll arbitration, unchanged
+line/fill styling, and timezone label coverage. Synthetic fixtures exercise the
+real cache/decoder/rendering paths; this is not a new live API latency benchmark.
