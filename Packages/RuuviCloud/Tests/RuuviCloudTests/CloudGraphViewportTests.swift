@@ -150,3 +150,28 @@ extension CloudGraphViewportTests {
         XCTAssertLessThanOrEqual(viewport.segments(.temperature).flatMap { $0 }.count, 401)
     }
 }
+
+
+extension CloudGraphViewportTests {
+    func testPreparedNeighborsSurviveDetailReplacementAndKeepExactStatisticsSeparate() throws {
+        func raw(_ range: ClosedRange<Int64>, step: Int = 60, value: Double = 20) throws -> CloudGraphSeries {
+            var sampler = CloudHistorySampler(query: try CloudGraphQuery(
+                sensors: ["AA:BB:CC:DD:EE:FF"], since: range.lowerBound, until: range.upperBound,
+                metrics: [.temperature]), maximumPoints: 1200)
+            sampler.addPage(stride(from: range.lowerBound, through: range.upperBound, by: step).map { ($0,[.temperature:value]) })
+            var series = sampler.series; series.loadedRanges = [range]; return series
+        }
+        var viewport = CloudGraphViewport(overview: try raw(100...94_000_000, step: 86400))
+        viewport.retainContext(try raw(10_000...20_000, value: 40))
+        let request = try XCTUnwrap(viewport.move(to: 12_000...13_000))
+        XCTAssertTrue(viewport.accept(try raw(12_000...13_000), for: request))
+        let samples = viewport.segments(.temperature).flatMap { $0 }
+        XCTAssertTrue(samples.contains { $0.timestamp == 10_000 && $0.value == 40 })
+        XCTAssertTrue(samples.contains { $0.timestamp == 12_000 && $0.value == 20 })
+        XCTAssertEqual(viewport.statistics(.temperature, in: 12_000...13_000)?.mean, 20)
+        for offset: Int64 in [20000,30000,40000] { viewport.retainContext(try raw(offset...(offset+10000))) }
+        XCTAssertEqual(viewport.contexts.count,2)
+        _ = viewport.move(to: viewport.timeline.range)
+        XCTAssertEqual(viewport.segments(.temperature).flatMap { $0 }.count,viewport.overview.samples(.temperature).count)
+    }
+}
