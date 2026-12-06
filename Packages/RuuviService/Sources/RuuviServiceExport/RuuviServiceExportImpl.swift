@@ -91,7 +91,9 @@ public final class RuuviServiceExportImpl: RuuviServiceExport, RuuviServiceHisto
                            source: @escaping (@escaping ([RuuviTagSensorRecord]) throws -> Void) async throws -> Void) async throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(name.replacingOccurrences(of: "/", with: "_") + (xlsx ? ".xlsx" : ".csv"))
+        let timestamp = Self.fileNameDateFormatter.string(from: Date())
+        let fileName = name + "_" + timestamp + (xlsx ? ".xlsx" : ".csv")
+        let url = directory.appendingPathComponent(fileName.replacingOccurrences(of: "/", with: "_"))
         let columns = buildColumnDefinitions(firmware: RuuviDataFormat.dataFormat(from: version),
                                             settings: ruuviLocalSettings, records: [], includeAll: true)
         var completed = false

@@ -39,6 +39,13 @@ class CardsGraphInternalView: LineChartView {
     private var lastReportedGraphRange: ClosedRange<Double>?
     private var indirectPanTranslation: CGPoint?
 
+    lazy var historyYAxis = HistoryYAxisController(chart: self)
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { historyYAxis.cancel() }
+    }
+
     var needsGraphRenderTiming = false
 
     override func draw(_ rect: CGRect) {
@@ -73,6 +80,7 @@ class CardsGraphInternalView: LineChartView {
         GraphInteractionDiagnostics.record(
             "gesture kind=\(recognizer is UIPinchGestureRecognizer ? "pinch" : "pan") state=\(recognizer.state.rawValue) touches=\(recognizer.numberOfTouches)"
         )
+        historyYAxis.setInteraction(!graphGestures.isEmpty)
         graphInteractionChanged?(!graphGestures.isEmpty)
     }
 
@@ -424,6 +432,7 @@ extension CardsGraphInternalView {
     }
 
     func clearChartData() {
+        historyYAxis.clear()
         clearValues()
         resetCustomAxisMinMax()
         resetZoom()
@@ -653,3 +662,104 @@ extension CardsGraphInternalView {
 }
 
 // swiftlint:enable file_length
+
+
+/// Keeps automatic Y fitting separate from data replacement and manual zoom.
+final class HistoryYAxisController {
+    private weak var chart: CardsGraphInternalView?
+    private var exact: ClosedRange<Double>?
+    private var drawn: ClosedRange<Double>?
+    private var interacting = false
+    private var pending: DispatchWorkItem?
+    private var timer: Timer?
+    private var destination: ClosedRange<Double>?
+
+    init(chart: CardsGraphInternalView) { self.chart = chart }
+    deinit { pending?.cancel(); timer?.invalidate() }
+
+    func cancel() {
+        pending?.cancel(); pending = nil
+        timer?.invalidate(); timer = nil
+        destination = nil
+    }
+
+    func clear() {
+        cancel()
+        exact = nil; drawn = nil; interacting = false
+    }
+
+    func setInteraction(_ active: Bool) {
+        interacting = active
+        if active { cancel() } else { fitWhenSettled() }
+    }
+
+    func update(exact: ClosedRange<Double>?, drawn: ClosedRange<Double>?, reset: Bool) {
+        self.exact = exact
+        self.drawn = drawn
+        if reset {
+            cancel()
+            if let range = exact ?? drawn {
+                chart?.setYAxisLimit(min: range.lowerBound, max: range.upperBound)
+                chart?.notifyDataSetChanged()
+            }
+        } else { fitWhenSettled() }
+    }
+
+    private func fitWhenSettled() {
+        guard let chart, !interacting, !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001 else {
+            cancel(); return
+        }
+        let current = chart.leftAxis.axisMinimum...chart.leftAxis.axisMaximum
+        let target: ClosedRange<Double>
+        if let exact {
+            target = (exact.lowerBound - 1)...(exact.upperBound + 1)
+        } else if let drawn {
+            // Incomplete statistics may expand for new peaks, but must not shrink
+            // to the sampled line and then snap back when exact totals return.
+            target = min(current.lowerBound, drawn.lowerBound - 1)...max(current.upperBound, drawn.upperBound + 1)
+        } else { cancel(); return }
+        if target == destination { return }
+        let span = current.upperBound - current.lowerBound
+        if let raw = exact ?? drawn, span > 0,
+           abs(target.lowerBound - current.lowerBound) <= span * 0.05,
+           abs(target.upperBound - current.upperBound) <= span * 0.05,
+           raw.lowerBound >= current.lowerBound, raw.upperBound <= current.upperBound {
+            cancel(); return
+        }
+        cancel()
+        destination = target
+        let work = DispatchWorkItem { [weak self] in self?.animate(to: target) }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func animate(to target: ClosedRange<Double>) {
+        pending = nil
+        guard let chart, chart.window != nil, !interacting,
+              !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001 else { cancel(); return }
+        let start = chart.leftAxis.axisMinimum...chart.leftAxis.axisMaximum
+        if UIAccessibility.isReduceMotionEnabled { apply(target); return }
+        let began = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self, let chart = self.chart, chart.window != nil, !self.interacting,
+                  !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001,
+                  (chart.data?.entryCount ?? 0) > 0 else { timer.invalidate(); self?.cancel(); return }
+            let progress = min(1, (CACurrentMediaTime() - began) / 0.22)
+            let eased = 1 - (1 - progress) * (1 - progress)
+            let minimum = start.lowerBound + (target.lowerBound - start.lowerBound) * eased
+            let maximum = start.upperBound + (target.upperBound - start.upperBound) * eased
+            self.apply(minimum...maximum)
+            if progress >= 1 { timer.invalidate(); self.timer = nil }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func apply(_ range: ClosedRange<Double>) {
+        guard let chart else { return }
+        chart.leftAxis.axisMinimum = range.lowerBound
+        chart.leftAxis.axisMaximum = range.upperBound
+        chart.notifyDataSetChanged()
+        chart.setNeedsDisplay()
+    }
+}

@@ -17,6 +17,7 @@ protocol CardsGraphViewInput: ViewInput {
     var showAlertRangeInGraph: Bool { get set }
     var viewIsVisible: Bool { get }
     var graphIsVisibleForUser: Bool { get }
+    func setExportInProgress(_ exporting: Bool)
     func setCloudHistoryProgress(_ fraction: Double?)
     func setCloudHistoryLimit(hours: Int?)
     func setHistoryDurationPresets(enabled: Bool)
@@ -63,6 +64,7 @@ protocol CardsGraphViewInput: ViewInput {
 }
 
 extension CardsGraphViewInput {
+    func setExportInProgress(_ exporting: Bool) { }
     func setCloudHistoryProgress(_ fraction: Double?) { }
     func setCloudHistoryLimit(hours: Int?) { }
     func setHistoryDurationPresets(enabled: Bool) { }

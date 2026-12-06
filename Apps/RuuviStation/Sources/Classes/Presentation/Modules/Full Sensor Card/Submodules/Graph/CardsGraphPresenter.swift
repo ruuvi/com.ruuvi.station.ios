@@ -40,6 +40,9 @@ class CardsGraphPresenter: NSObject {
     private var graphInteractionActive = false
     private var customHistory: ClosedRange<Int64>?
     private var historyExportTask: Task<Void, Never>?
+    private var isExportingHistory = false {
+        didSet { view?.setExportInProgress(isExportingHistory) }
+    }
     private var usesCloudSummaries: Bool {
         flags.cloudHistoryAggregation && cloud != nil && snapshot?.metadata.isCloud == true
             && CloudGraphQuery.historyHours(maxHistoryDays: snapshot?.ownership.maxHistoryDays) != nil
@@ -540,37 +543,41 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
 
     func viewDidTapOnExportCSV() {
         if usesCloudSummaries { exportCloudHistory(xlsx: false); return }
-        guard let ruuviTag = sensor else { return }
-        activityPresenter.show(with: .loading(message: nil))
+        guard !isExportingHistory, let ruuviTag = sensor else { return }
+        isExportingHistory = true
         exportService.csvLog(
             for: ruuviTag.id,
             version: ruuviTag.version,
             settings: sensorSettings
         )
         .on(success: { [weak self] url in
+            self?.isExportingHistory = false
             self?.view?.showExportSheet(with: url)
         }, failure: { [weak self] error in
+            self?.isExportingHistory = false
             self?.errorPresenter.present(error: error)
         }, completion: { [weak self] in
-            self?.activityPresenter.dismiss(immediately: true)
+            self?.isExportingHistory = false
         })
     }
 
     func viewDidTapOnExportXLSX() {
         if usesCloudSummaries { exportCloudHistory(xlsx: true); return }
-        guard let ruuviTag = sensor else { return }
-        activityPresenter.show(with: .loading(message: nil))
+        guard !isExportingHistory, let ruuviTag = sensor else { return }
+        isExportingHistory = true
         exportService.xlsxLog(
             for: ruuviTag.id,
             version: ruuviTag.version,
             settings: sensorSettings
         )
         .on(success: { [weak self] url in
+            self?.isExportingHistory = false
             self?.view?.showExportSheet(with: url)
         }, failure: { [weak self] error in
+            self?.isExportingHistory = false
             self?.errorPresenter.present(error: error)
         }, completion: { [weak self] in
-            self?.activityPresenter.dismiss(immediately: true)
+            self?.isExportingHistory = false
         })
     }
 
@@ -1726,19 +1733,19 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
 // MARK: - Current-cloud aggregated history
 extension CardsGraphPresenter {
     private func exportCloudHistory(xlsx: Bool) {
-        guard historyExportTask == nil, let sensor, let cloud, let scope = cloud.historyCacheScope,
+        guard !isExportingHistory, historyExportTask == nil, let sensor, let cloud, let scope = cloud.historyCacheScope,
               let interactor, let exporter = exportService as? RuuviServiceHistoryExport,
               let timeline = cloudGraph.viewport?.timeline, let mac = snapshot?.identifierData.mac else { return }
         let sensorSettings = sensorSettings
         cloudGraph.stop()
-        activityPresenter.show(with: .loading(message: nil))
+        isExportingHistory = true
         historyExportTask = Task { @MainActor [weak self] in
             let previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
             defer {
                 UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
                 self?.historyExportTask = nil
-                self?.activityPresenter.dismiss(immediately: true)
+                self?.isExportingHistory = false
                 if !Task.isCancelled, self?.view?.graphIsVisibleForUser == true { self?.loadCloudHistory() }
             }
             do {
@@ -1750,9 +1757,13 @@ extension CardsGraphPresenter {
                     }
                 try Task.checkCancellation()
                 guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
+                self?.isExportingHistory = false
                 self?.view?.showExportSheet(with: url)
             } catch is CancellationError { }
-            catch { self?.errorPresenter.present(error: error) }
+            catch {
+                self?.isExportingHistory = false
+                self?.errorPresenter.present(error: error)
+            }
         }
     }
     func viewDidChangeGraphViewport(_ range: ClosedRange<Double>) {

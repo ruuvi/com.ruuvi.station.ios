@@ -40,6 +40,7 @@ class CardsGraphViewController: UIViewController {
     private var snapshot: RuuviTagCardSnapshot?
     private weak var activeGraphChart: CardsGraphView?
     private var cloudHistoryLimitHours: Int?
+    private var exportProgressView: UIView?
     private var customHistoryDates: ClosedRange<Date>?
     private var usesPresetHistoryDurations = true
     private var usesCloudSummaries: Bool { cloudHistoryLimitHours != nil }
@@ -709,6 +710,7 @@ extension CardsGraphViewController: CardsGraphViewInput {
     func setActiveSnapshot(_ snapshot: RuuviTagCardSnapshot?) {
         if self.snapshot?.id != snapshot?.id { customHistoryDates = nil }
         self.snapshot = snapshot
+        updateHistorySelectionTitle()
         historySelectionButton.updateMenu(with: historyLengthOptions())
         moreButton.updateMenu(with: moreButtonOptions(showChartStat: showChartStat))
         pendingScrollVariant = nil
@@ -766,6 +768,56 @@ extension CardsGraphViewController: CardsGraphViewInput {
         }
     }
 
+    func setExportInProgress(_ exporting: Bool) {
+        moreButton.button.isEnabled = !exporting
+        guard exporting else {
+            exportProgressView?.removeFromSuperview()
+            exportProgressView = nil
+            return
+        }
+        guard exportProgressView == nil else { return }
+        loadViewIfNeeded()
+        let status = UIView()
+        status.translatesAutoresizingMaskIntoConstraints = false
+        status.backgroundColor = RuuviColor.snackbarBackground.color
+        status.layer.cornerRadius = 6
+        status.accessibilityIdentifier = "history-export-progress"
+        status.isAccessibilityElement = true
+        status.accessibilityLabel = RuuviLocalization.historyPreparingExport
+        status.accessibilityTraits = .updatesFrequently
+        status.isUserInteractionEnabled = false
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = RuuviColor.ruuviGreen.color
+        spinner.accessibilityIdentifier = "history-export-spinner"
+        spinner.startAnimating()
+        let label = UILabel()
+        label.text = RuuviLocalization.historyPreparingExport
+        label.textColor = RuuviColor.ruuviGreen.color
+        label.font = RuuviFonts.mulish(.bold, size: 14, for: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        let content = UIStackView(arrangedSubviews: [spinner, label])
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.alignment = .center
+        content.spacing = 12
+        status.addSubview(content)
+        // Own the overlay here, not on a temporary context-menu controller.
+        // It floats above the plot without changing the graph's layout.
+        view.addSubview(status)
+        NSLayoutConstraint.activate([
+            status.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            status.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            status.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            content.leadingAnchor.constraint(equalTo: status.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: status.trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: status.topAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: status.bottomAnchor, constant: -14),
+            spinner.widthAnchor.constraint(equalToConstant: 24),
+        ])
+        exportProgressView = status
+        UIAccessibility.post(notification: .announcement, argument: label.text)
+    }
+
     func setCloudHistoryProgress(_ fraction: Double?) {
         syncButton.setCloudProgress(fraction)
     }
@@ -778,7 +830,11 @@ extension CardsGraphViewController: CardsGraphViewInput {
 
     func setCloudHistoryLimit(hours: Int?) {
         cloudHistoryLimitHours = hours
-        historySelectionButton.updateMenu(with: historyLengthOptions())
+        if !usesCloudSummaries { customHistoryDates = nil }
+        // Card navigation reuses this view without calling viewWillAppear. Apply
+        // this sensor's limit while retaining the user's cloud duration preference.
+        historyLengthInHours = min(historyLimitHours, max(1, settings.chartDurationHours))
+        showChartAll = settings.chartShowAll
         moreButton.updateMenu(with: moreButtonOptions(showChartStat: showChartStat))
     }
 
@@ -1200,6 +1256,7 @@ extension CardsGraphViewController {
         view.underlyingView.graphInteractionChanged = { [weak self, weak view] active in
             guard let self, let view, self.usesCloudSummaries else { return }
             if active { self.activeGraphChart = view }
+            self.chartViewCache.values.forEach { $0.underlyingView.historyYAxis.setInteraction(active) }
             self.output?.viewDidChangeGraphInteraction(active: active)
         }
         view.underlyingView.graphViewportChanged = { [weak self, weak view] _ in
@@ -1354,13 +1411,23 @@ extension CardsGraphViewController {
         view.underlyingView.upperAlertValue = data.upperAlertValue
         view.setSettings(settings: settings)
         view.localize()
-        if !preservingViewport || !hadEntries || (data.timelineRange != nil && !view.underlyingView.isGraphInteracting && view.underlyingView.viewPortHandler.scaleY <= 1) {
-            // Overview means can hide peaks. Reserve the server's full extrema so
-            // finer detail does not get clipped when preserving the user's Y scale.
-            let extrema = data.timelineRange.flatMap { data.summaryStatistics?($0) }
-            let minimum = extrema?.min ?? data.chartData?.yMin ?? 0
-            let maximum = extrema?.max ?? data.chartData?.yMax ?? 0
-            view.setYAxisLimit(min: minimum.isFinite ? minimum : 0, max: maximum.isFinite ? maximum : 0)
+        if let timeline = data.timelineRange {
+            func range(_ minimum: Double?, _ maximum: Double?) -> ClosedRange<Double>? {
+                guard let minimum, let maximum, minimum.isFinite, maximum.isFinite, minimum <= maximum else { return nil }
+                return minimum...maximum
+            }
+            let extrema = data.summaryStatistics?(timeline)
+            let drawn = (data.chartData?.entryCount ?? 0) > 0
+                ? range(data.chartData?.yMin, data.chartData?.yMax) : nil
+            view.underlyingView.historyYAxis.update(exact: range(extrema?.min, extrema?.max), drawn: drawn,
+                reset: !preservingViewport || !hadEntries)
+        } else {
+            view.underlyingView.historyYAxis.clear()
+            if !preservingViewport || !hadEntries {
+                let minimum = data.chartData?.yMin ?? 0
+                let maximum = data.chartData?.yMax ?? 0
+                view.setYAxisLimit(min: minimum.isFinite ? minimum : 0, max: maximum.isFinite ? maximum : 0)
+            }
         }
         view.underlyingView.highlightValue(nil)
         view.setChartStatVisible(show: showChartStat)

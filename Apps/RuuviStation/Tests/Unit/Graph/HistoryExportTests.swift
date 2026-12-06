@@ -32,7 +32,8 @@ final class HistoryExportTests: XCTestCase {
             let directories = try FileManager.default.contentsOfDirectory(at: FileManager.default.temporaryDirectory,
                                                                           includingPropertiesForKeys: nil)
             for directory in directories {
-                XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + (xlsx ? ".xlsx" : ".csv")).path),
+                let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+                XCTAssertFalse(files.contains { $0.lastPathComponent.hasPrefix(name + "_") && $0.pathExtension == (xlsx ? "xlsx" : "csv") },
                                "Cancelled exports must remove their partial file")
             }
         }

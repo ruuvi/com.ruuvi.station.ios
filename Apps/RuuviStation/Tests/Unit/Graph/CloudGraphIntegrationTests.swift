@@ -535,6 +535,14 @@ private struct LiveGraphConfig: Decodable {
 extension CloudGraphIntegrationTests {
     func testTenDaysRemainsAPresetForLocalAndCloudHistory() throws {
         let settings = RuuviLocalSettingsUserDefaults()
+        let previousHours = settings.chartDurationHours
+        let previousShowAll = settings.chartShowAll
+        defer {
+            settings.chartDurationHours = previousHours
+            settings.chartShowAll = previousShowAll
+        }
+        settings.chartDurationHours = 240
+        settings.chartShowAll = false
         let output = GraphTestOutput()
         let controller = CardsGraphViewController(output: output, settings: settings)
         controller.loadViewIfNeeded()
@@ -555,6 +563,112 @@ extension CloudGraphIntegrationTests {
         let buttons: [UIButton] = Self.descendants(controller.view)
         let button = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier == "history-duration" })
         XCTAssertFalse(button.menu?.children.compactMap { ($0 as? UIAction)?.title }.contains(RuuviLocalization.day10) ?? true)
+    }
+
+    func testCloudToBluetoothCardClampsDurationAndAxisThenRestoresCloudSelection() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let previousHours = settings.chartDurationHours
+        let previousShowAll = settings.chartShowAll
+        defer {
+            settings.chartDurationHours = previousHours
+            settings.chartShowAll = previousShowAll
+        }
+        settings.chartDurationHours = 1096 * 24
+        settings.chartShowAll = false
+        let controller = CardsGraphViewController(output: GraphTestOutput(), settings: settings)
+        controller.measurementService = RuuviServiceMeasurementImpl(settings: settings, emptyValueString: "—", percentString: "%")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let variant = MeasurementDisplayVariant(type: .temperature)
+        controller.createChartViews(from: [variant])
+        let now = Date().timeIntervalSince1970
+        func render(cloud: Bool) {
+            let model = RuuviGraphViewDataModel(upperAlertValue: nil, variant: variant,
+                chartData: LineChartData(dataSet: LineChartDataSet(entries: [
+                    ChartDataEntry(x: now - 3600, y: 20), ChartDataEntry(x: now, y: 21)
+                ])), lowerAlertValue: nil)
+            if cloud { model.timelineRange = (now - Double(1096 * 86400))...now }
+            controller.setChartViewData(from: [model], settings: settings)
+            controller.view.layoutIfNeeded()
+        }
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        render(cloud: true)
+        XCTAssertEqual(controller.historyLengthInHours, 1096 * 24)
+        controller.setCloudHistoryLimit(hours: nil)
+        render(cloud: false)
+        XCTAssertEqual(controller.historyLengthInHours, 240)
+        let buttons: [UIButton] = Self.descendants(controller.view)
+        let selection = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier == "history-duration" })
+        XCTAssertEqual(selection.accessibilityLabel, RuuviLocalization.day10)
+        let charts: [CardsGraphInternalView] = Self.descendants(controller.view)
+        XCTAssertFalse(charts.isEmpty)
+        for chart in charts {
+            XCTAssertEqual(chart.xAxis.axisMaximum - chart.xAxis.axisMinimum, 10 * 86400, accuracy: 1)
+        }
+        XCTAssertEqual(settings.chartDurationHours, 1096 * 24, "Browsing a local sensor must not overwrite the cloud preference")
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        render(cloud: true)
+        XCTAssertEqual(controller.historyLengthInHours, 1096 * 24)
+        for chart in charts {
+            XCTAssertEqual(chart.xAxis.axisMaximum - chart.xAxis.axisMinimum, Double(1096 * 86400), accuracy: 1)
+        }
+        settings.chartDurationHours = 6
+        controller.setCloudHistoryLimit(hours: nil)
+        render(cloud: false)
+        XCTAssertEqual(controller.historyLengthInHours, 6, "Shorter selected periods must stay unchanged")
+        for chart in charts {
+            XCTAssertEqual(chart.xAxis.axisMaximum - chart.xAxis.axisMinimum, 6 * 3600, accuracy: 1)
+        }
+    }
+
+    func testExportIndicatorIsScreenOwnedPersistentAndDoesNotMoveLocalOrCloudGraphs() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let output = GraphTestOutput()
+        let controller = CardsGraphViewController(output: output, settings: settings)
+        controller.measurementService = RuuviServiceMeasurementImpl(settings: settings, emptyValueString: "—", percentString: "%")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let variant = MeasurementDisplayVariant(type: .temperature)
+        controller.createChartViews(from: [variant])
+        let now = Date().timeIntervalSince1970
+        let model = RuuviGraphViewDataModel(upperAlertValue: nil, variant: variant,
+            chartData: LineChartData(dataSet: LineChartDataSet(entries: [
+                ChartDataEntry(x: now - 3600, y: 20), ChartDataEntry(x: now, y: 21)
+            ])), lowerAlertValue: nil)
+        for limit: Int? in [nil, 1096 * 24] {
+            controller.setCloudHistoryLimit(hours: limit)
+            model.timelineRange = limit.map { (now - Double($0 * 3600))...now }
+            controller.setChartViewData(from: [model], settings: settings)
+            controller.view.layoutIfNeeded()
+            let charts: [CardsGraphInternalView] = Self.descendants(controller.view)
+            let chart = try XCTUnwrap(charts.first)
+            let frame = chart.frame
+            let data = chart.data
+            controller.setExportInProgress(true)
+            controller.setExportInProgress(true)
+            controller.setCloudHistoryProgress(0.5)
+            controller.setCloudHistoryProgress(nil)
+            controller.view.layoutIfNeeded()
+            let status = controller.view.subviews.filter { $0.accessibilityIdentifier == "history-export-progress" }
+            XCTAssertEqual(status.count, 1, "Repeated updates must not stack export indicators")
+            XCTAssertTrue(status.first?.superview === controller.view)
+            XCTAssertTrue(status.first?.window === window)
+            let spinners: [UIActivityIndicatorView] = Self.descendants(try XCTUnwrap(status.first))
+            XCTAssertTrue(try XCTUnwrap(spinners.first).isAnimating)
+            XCTAssertEqual(status.first?.accessibilityLabel, RuuviLocalization.historyPreparingExport)
+            XCTAssertEqual(chart.frame, frame)
+            XCTAssertTrue(chart.data === data)
+            let buttons: [UIButton] = Self.descendants(controller.view)
+            let actions = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier == "history-actions" })
+            XCTAssertFalse(actions.isEnabled)
+            controller.setExportInProgress(false)
+            controller.view.layoutIfNeeded()
+            XCTAssertFalse(controller.view.subviews.contains { $0.accessibilityIdentifier == "history-export-progress" })
+            XCTAssertTrue(actions.isEnabled)
+            XCTAssertEqual(chart.frame, frame)
+        }
     }
 
     func testEmptyHistoryWindowUsesExistingMessageOnlyAfterSuccessfulCompletion() async throws {
@@ -792,5 +906,94 @@ extension CloudGraphIntegrationTests {
                 }
             }
         }
+    }
+}
+
+
+extension CloudGraphIntegrationTests {
+    func testHistoryYAxisRetainsStatisticsAndAnimatesSettledChangesWithoutMovingTime() async throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let controller = CardsGraphViewController(output: GraphTestOutput(), settings: settings)
+        controller.measurementService = RuuviServiceMeasurementImpl(settings: settings, emptyValueString: "—", percentString: "%")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let variant = MeasurementDisplayVariant(type: .temperature)
+        controller.createChartViews(from: [variant])
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        let end = Date().timeIntervalSince1970
+        let timeline = (end - 1096 * 86400)...end
+        func render(_ limits: ClosedRange<Double>?, preserving: Bool = true) {
+            let model = RuuviGraphViewDataModel(upperAlertValue: nil, variant: variant,
+                chartData: LineChartData(dataSet: LineChartDataSet(entries: [
+                    ChartDataEntry(x: end - 3600, y: 19), ChartDataEntry(x: end, y: 21)
+                ])), lowerAlertValue: nil)
+            model.timelineRange = timeline
+            model.summaryStatistics = { _ in (limits?.lowerBound, limits?.upperBound, nil) }
+            controller.setChartViewData(from: [model], settings: settings, preservingViewport: preserving)
+            controller.view.layoutIfNeeded()
+        }
+        render(-20...100, preserving: false)
+        let charts: [CardsGraphInternalView] = Self.descendants(controller.view)
+        let chart = try XCTUnwrap(charts.first)
+        chart.zoom(scaleX: 100, scaleY: 1, x: 100, y: 100)
+        let matrix = chart.viewPortHandler.touchMatrix
+        render(nil)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, -21, accuracy: 0.001)
+        XCTAssertEqual(chart.leftAxis.axisMaximum, 101, accuracy: 0.001)
+        XCTAssertEqual(chart.viewPortHandler.touchMatrix, matrix)
+
+        let pan = CoalescedGraphPan()
+        pan.testTouches = 1
+        pan.testState = .began
+        chart.perform(NSSelectorFromString("graphGestureChanged:"), with: pan)
+        render(19...21)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, -21, accuracy: 0.001)
+        pan.testState = .ended
+        chart.perform(NSSelectorFromString("graphGestureChanged:"), with: pan)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, -21, accuracy: 0.001)
+        var intermediate = false
+        for _ in 0..<35 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let minimum = chart.leftAxis.axisMinimum
+            if minimum > -20 && minimum < 17 { intermediate = true }
+            XCTAssertEqual(chart.viewPortHandler.touchMatrix, matrix)
+        }
+        XCTAssertTrue(intermediate, "The Y range must transition instead of snapping")
+        XCTAssertEqual(chart.leftAxis.axisMinimum, 18, accuracy: 0.001)
+        XCTAssertEqual(chart.leftAxis.axisMaximum, 22, accuracy: 0.001)
+        render(19.1...21.1)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, 18, accuracy: 0.001)
+
+        // A new gesture interrupts an adjustment at its current position.
+        render(-50...120)
+        try await Task.sleep(nanoseconds: 190_000_000)
+        pan.testState = .began
+        chart.perform(NSSelectorFromString("graphGestureChanged:"), with: pan)
+        let heldMinimum = chart.leftAxis.axisMinimum
+        let heldMaximum = chart.leftAxis.axisMaximum
+        chart.zoom(scaleX: 1, scaleY: 2, x: 100, y: 100)
+        pan.testState = .ended
+        chart.perform(NSSelectorFromString("graphGestureChanged:"), with: pan)
+        render(-100...200)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, heldMinimum, accuracy: 0.001)
+        XCTAssertEqual(chart.leftAxis.axisMaximum, heldMaximum, accuracy: 0.001)
+        XCTAssertEqual(chart.viewPortHandler.scaleY, 2, accuracy: 0.001)
+
+        // A new selection discards old work and fits immediately.
+        render(19...21, preserving: false)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, 18, accuracy: 0.001)
+        XCTAssertEqual(chart.leftAxis.axisMaximum, 22, accuracy: 0.001)
+        XCTAssertEqual(chart.viewPortHandler.scaleY, 1, accuracy: 0.001)
+        render(-100...200)
+        render(39...41, preserving: false)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        XCTAssertEqual(chart.leftAxis.axisMinimum, 38, accuracy: 0.001)
+        XCTAssertEqual(chart.leftAxis.axisMaximum, 42, accuracy: 0.001)
     }
 }
