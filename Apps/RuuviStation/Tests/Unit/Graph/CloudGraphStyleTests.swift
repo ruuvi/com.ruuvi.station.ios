@@ -180,3 +180,102 @@ extension CloudGraphStyleTests {
         return UIGraphicsImageRenderer(size: chart.bounds.size, format: format).image { _ in chart.draw(chart.bounds) }
     }
 }
+
+@MainActor
+final class CloudGraphScrollGestureTests: XCTestCase {
+    func testOneFingerVerticalSwipeScrollsParentAfterXOrYZoom() {
+        let zoomLevels: [(CGFloat, CGFloat)] = [(4, 1), (4, 1.02), (4, 3), (1, 3)]
+        for scales in zoomLevels {
+            let (chart, parent) = fixture(scaleX: scales.0, scaleY: scales.1)
+            let pan = DirectedGraphPan(touches: 1, translation: CGPoint(x: 12, y: -80), velocity: CGPoint(x: 0, y: -300))
+            chart.addGestureRecognizer(pan)
+            let matrix = chart.viewPortHandler.touchMatrix
+            XCTAssertFalse(chart.gestureRecognizerShouldBegin(pan), "Vertical page scrolling at X=\(scales.0), Y=\(scales.1)")
+            XCTAssertTrue(parent.isScrollEnabled)
+            XCTAssertEqual(chart.viewPortHandler.touchMatrix, matrix)
+        }
+    }
+
+    func testAccumulatedVerticalMovementWinsOverInitialVelocityNoise() {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 1)
+        let pan = DirectedGraphPan(touches: 1, translation: CGPoint(x: 8, y: 60), velocity: CGPoint(x: 90, y: 20))
+        chart.addGestureRecognizer(pan)
+        XCTAssertFalse(chart.gestureRecognizerShouldBegin(pan))
+        XCTAssertTrue(parent.isScrollEnabled)
+    }
+
+    func testIndirectVerticalScrollAlsoYieldsToParent() {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 4)
+        let pan = DirectedGraphPan(touches: 0, translation: .zero, velocity: CGPoint(x: 0, y: 300))
+        chart.addGestureRecognizer(pan)
+        XCTAssertFalse(chart.gestureRecognizerShouldBegin(pan))
+        XCTAssertTrue(parent.isScrollEnabled)
+    }
+
+    func testAncestorScrollRecognizerIsNeverRejectedByChart() {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 3)
+        let pan = DirectedGraphPan(touches: 1, translation: CGPoint(x: 0, y: 80), velocity: CGPoint(x: 0, y: 300))
+        parent.addGestureRecognizer(pan)
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+    }
+
+    func testHorizontalSwipeStillPansTimeline() throws {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 3)
+        let pan = try XCTUnwrap(chart.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first)
+        pan.setTranslation(CGPoint(x: 80, y: 5), in: chart)
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+        XCTAssertTrue(parent.isScrollEnabled)
+    }
+
+    func testTwoFingerVerticalPanStaysWithZoomedChart() {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 3)
+        let pan = DirectedGraphPan(touches: 2, translation: CGPoint(x: 0, y: 80), velocity: CGPoint(x: 0, y: 300))
+        chart.addGestureRecognizer(pan)
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+        XCTAssertTrue(parent.isScrollEnabled)
+    }
+
+    func testStandaloneOrNonScrollingChartKeepsOneFingerYPanning() throws {
+        let (chart, parent) = fixture(scaleX: 4, scaleY: 3)
+        let pan = try XCTUnwrap(chart.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first)
+        pan.setTranslation(CGPoint(x: 0, y: 80), in: chart)
+        parent.contentSize.height = parent.bounds.height
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+        parent.contentSize.height = 1800
+        parent.isScrollEnabled = false
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+        chart.removeFromSuperview()
+        XCTAssertTrue(chart.gestureRecognizerShouldBegin(pan))
+    }
+
+    private func fixture(scaleX: CGFloat, scaleY: CGFloat) -> (CardsGraphInternalView, UIScrollView) {
+        let parent = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        parent.contentSize = CGSize(width: 400, height: 1800)
+        let chart = CardsGraphInternalView(frame: CGRect(x: 0, y: 0, width: 400, height: 250))
+        parent.addSubview(chart)
+        chart.data = LineChartData(dataSet: LineChartDataSet(entries: [ChartDataEntry(x: 0, y: 10), ChartDataEntry(x: 100, y: 20)]))
+        chart.xAxis.axisMinimum = 0
+        chart.xAxis.axisMaximum = 100
+        chart.leftAxis.axisMinimum = 0
+        chart.leftAxis.axisMaximum = 30
+        chart.notifyDataSetChanged()
+        chart.layoutIfNeeded()
+        chart.zoom(scaleX: scaleX, scaleY: scaleY, x: 200, y: 125)
+        return (chart, parent)
+    }
+}
+
+private final class DirectedGraphPan: UIPanGestureRecognizer {
+    private let touches: Int
+    private let movement: CGPoint
+    private let speed: CGPoint
+    init(touches: Int, translation: CGPoint, velocity: CGPoint) {
+        self.touches = touches
+        movement = translation
+        speed = velocity
+        super.init(target: nil, action: nil)
+    }
+    override var numberOfTouches: Int { touches }
+    override func translation(in _: UIView?) -> CGPoint { movement }
+    override func velocity(in _: UIView?) -> CGPoint { speed }
+}

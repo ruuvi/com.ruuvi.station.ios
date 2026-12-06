@@ -160,10 +160,17 @@ class CardsGraphInternalView: LineChartView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if let pan = gestureRecognizer as? UIPanGestureRecognizer, viewPortHandler.scaleY <= 1.001 {
-            let velocity = pan.velocity(in: self)
-            // X zoom must not capture vertical scrolling through the chart list.
-            if abs(velocity.y) > abs(velocity.x) { return false }
+        // UIKit also asks the touched chart about its ancestors' recognizers.
+        // Reject only our own pan so the page's scroll recognizer can begin.
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self, pan.numberOfTouches < 2 {
+            let translation = pan.translation(in: self)
+            let direction = translation == .zero ? pan.velocity(in: self) : translation
+            // One finger browses the chart list, even after X or Y zoom. Two
+            // fingers can still pan a Y-zoomed chart. Accumulated movement is
+            // more reliable than the first velocity sample for diagonal swipes.
+            if abs(direction.y) > abs(direction.x), hasVerticallyScrollableAncestor {
+                return false
+            }
         }
         let shouldBegin = super.gestureRecognizerShouldBegin(gestureRecognizer)
         if gestureRecognizer is UIPinchGestureRecognizer {
@@ -177,6 +184,19 @@ class CardsGraphInternalView: LineChartView {
             + " allowed=\(shouldBegin) touches=\(gestureRecognizer.numberOfTouches)"
         )
         return shouldBegin
+    }
+
+    private var hasVerticallyScrollableAncestor: Bool {
+        var ancestor = superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.height + scroll.adjustedContentInset.top + scroll.adjustedContentInset.bottom
+                   > scroll.bounds.height + 1 {
+                return true
+            }
+            ancestor = view.superview
+        }
+        return false
     }
 
     // MARK: - Private
