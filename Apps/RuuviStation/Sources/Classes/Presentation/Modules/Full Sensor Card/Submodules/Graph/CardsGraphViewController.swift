@@ -43,6 +43,15 @@ class CardsGraphViewController: UIViewController {
     private var exportProgressView: UIView?
     private var customHistoryDates: ClosedRange<Date>?
     private var usesPresetHistoryDurations = true
+    private struct HistoryMenuState: Equatable {
+        let limitHours: Int
+        let durationHours: Int
+        let showAll: Bool
+        let usesCloudSummaries: Bool
+        let usesPresets: Bool
+        let customDates: ClosedRange<Date>?
+    }
+    private var displayedHistoryMenuState: HistoryMenuState?
     private var usesCloudSummaries: Bool { cloudHistoryLimitHours != nil }
     private var historyLimitHours: Int { cloudHistoryLimitHours ?? SensorHistoryRetention.localDays * 24 }
     private var historyStatistics: [MeasurementDisplayVariant: (String, (ClosedRange<Double>) -> CloudHistoryStatisticsDisplay)] = [:]
@@ -53,7 +62,7 @@ class CardsGraphViewController: UIViewController {
     var historyLengthInHours: Int = 1 {
         didSet {
             updateHistorySelectionTitle()
-            historySelectionButton.updateMenu(with: historyLengthOptions())
+            updateHistorySelectionMenu()
         }
     }
 
@@ -82,7 +91,7 @@ class CardsGraphViewController: UIViewController {
 
     var showChartAll: Bool = true {
         didSet {
-            historySelectionButton.updateMenu(with: historyLengthOptions())
+            updateHistorySelectionMenu()
             updateHistorySelectionTitle()
         }
     }
@@ -461,6 +470,22 @@ class CardsGraphViewController: UIViewController {
         }
     }
 
+    private func updateHistorySelectionMenu() {
+        let state = HistoryMenuState(
+            limitHours: historyLimitHours,
+            durationHours: historyLengthInHours,
+            showAll: showChartAll,
+            usesCloudSummaries: usesCloudSummaries,
+            usesPresets: usesPresetHistoryDurations,
+            customDates: customHistoryDates
+        )
+        // Sensor snapshots arrive while the menu is open. Replacing an unchanged
+        // UIMenu resets UIKit's scroll position, making longer durations hard to select.
+        guard displayedHistoryMenuState != state else { return }
+        displayedHistoryMenuState = state
+        historySelectionButton.updateMenu(with: historyLengthOptions())
+    }
+
     fileprivate func historyLengthOptions() -> UIMenu {
         var actions: [UIAction] = []
 
@@ -496,7 +521,7 @@ class CardsGraphViewController: UIViewController {
                     self.customHistoryDates = from...max(from, through)
                     self.output?.viewDidSelectCustomHistory(from: from, through: through)
                     self.updateHistorySelectionTitle()
-                    self.historySelectionButton.updateMenu(with: self.historyLengthOptions())
+                    self.updateHistorySelectionMenu()
                 }
                 self.present(UINavigationController(rootViewController: picker), animated: true)
             }
@@ -516,7 +541,7 @@ class CardsGraphViewController: UIViewController {
             historySelectionButton.updateTitle(with: historyDurationTitle(hours: hours))
             historySelectionButton.button.accessibilityLabel = historySelectionButton.buttonTitleLabel.text
             output?.viewDidSelectChartHistoryLength(hours: hours)
-            historySelectionButton.updateMenu(with: historyLengthOptions())
+            updateHistorySelectionMenu()
         } else {
             output?.viewDidSelectLongerHistory()
         }
@@ -711,7 +736,7 @@ extension CardsGraphViewController: CardsGraphViewInput {
         if self.snapshot?.id != snapshot?.id { customHistoryDates = nil }
         self.snapshot = snapshot
         updateHistorySelectionTitle()
-        historySelectionButton.updateMenu(with: historyLengthOptions())
+        updateHistorySelectionMenu()
         moreButton.updateMenu(with: moreButtonOptions(showChartStat: showChartStat))
         pendingScrollVariant = nil
         shouldHighlightOnScroll = false
@@ -825,7 +850,7 @@ extension CardsGraphViewController: CardsGraphViewInput {
     func setHistoryDurationPresets(enabled: Bool) {
         usesPresetHistoryDurations = enabled
         updateHistorySelectionTitle()
-        historySelectionButton.updateMenu(with: historyLengthOptions())
+        updateHistorySelectionMenu()
     }
 
     func setCloudHistoryLimit(hours: Int?) {

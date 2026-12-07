@@ -70,7 +70,7 @@ class CardsGraphPresenter: NSObject {
                 self.view?.clearChartHistory()
             }
             self.view?.setHasChartData(!lostAccess && !self.datasource.isEmpty && self.cloudGraph.viewport != nil)
-            self.errorPresenter.present(error: error)
+            self.errorPresenter.present(error: CloudHistoryPresentationError(error))
         }, isVisible: { [weak self] in self?.view?.graphIsVisibleForUser == true }
     )
 
@@ -1762,7 +1762,7 @@ extension CardsGraphPresenter {
             } catch is CancellationError { }
             catch {
                 self?.isExportingHistory = false
-                self?.errorPresenter.present(error: error)
+                self?.errorPresenter.present(error: CloudHistoryPresentationError(error))
             }
         }
     }

@@ -997,3 +997,72 @@ extension CloudGraphIntegrationTests {
         XCTAssertEqual(chart.leftAxis.axisMaximum, 42, accuracy: 0.001)
     }
 }
+
+
+extension CloudGraphIntegrationTests {
+    func testLiveSnapshotsPreserveDurationMenuUntilItsContentsChange() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let previousHours = settings.chartDurationHours
+        let previousShowAll = settings.chartShowAll
+        defer {
+            settings.chartDurationHours = previousHours
+            settings.chartShowAll = previousShowAll
+        }
+        settings.chartDurationHours = 240
+        settings.chartShowAll = false
+        let output = GraphTestOutput()
+        let controller = CardsGraphViewController(output: output, settings: settings)
+        controller.loadViewIfNeeded()
+        controller.setHistoryDurationPresets(enabled: true)
+        controller.setCloudHistoryLimit(hours: 1096 * 24)
+        let buttons: [UIButton] = Self.descendants(controller.view)
+        let button = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier == "history-duration" })
+        let original = try XCTUnwrap(button.menu)
+        for _ in 0..<10 {
+            controller.setCloudHistoryLimit(hours: 1096 * 24)
+            controller.setActiveSnapshot(nil)
+            controller.setHistoryDurationPresets(enabled: true)
+            controller.historyLengthInHours = 240
+            controller.showChartAll = false
+            XCTAssertTrue(button.menu === original, "Unchanged snapshots must retain the open menu and its scroll position")
+        }
+        controller.setCloudHistoryLimit(hours: 730 * 24)
+        let reduced = try XCTUnwrap(button.menu)
+        XCTAssertFalse(reduced === original, "A subscription change must refresh the available durations")
+        XCTAssertEqual(reduced.children.count, original.children.count - 1)
+        controller.setHistoryDurationPresets(enabled: false)
+        let daily = try XCTUnwrap(button.menu)
+        XCTAssertGreaterThan(daily.children.count, reduced.children.count)
+        controller.setHistoryDurationPresets(enabled: true)
+        controller.setCloudHistoryLimit(hours: nil)
+        let local = try XCTUnwrap(button.menu)
+        XCTAssertLessThan(local.children.count, reduced.children.count)
+        XCTAssertEqual(controller.historyLengthInHours, 240)
+        controller.setCloudHistoryLimit(hours: nil)
+        XCTAssertTrue(button.menu === local)
+        controller.showChartAll = true
+        let all = try XCTUnwrap(button.menu)
+        XCTAssertFalse(all === local)
+        XCTAssertEqual((all.children.first as? UIAction)?.state, .on)
+    }
+
+    func testHistoryErrorsIncludeOnlySafeNumericDiagnosticsInDevelopment() {
+        let http = CloudGraphError.http(status: 400, retryAfter: nil)
+        let formatted = CloudHistoryPresentationError(http).localizedDescription
+        #if DEBUG || ALPHA
+        XCTAssertEqual(formatted, http.localizedDescription + " (HTTP 400)")
+        #else
+        XCTAssertEqual(formatted, http.localizedDescription)
+        #endif
+        let network = URLError(.notConnectedToInternet)
+        let networkMessage = CloudHistoryPresentationError(network).localizedDescription
+        #if DEBUG || ALPHA
+        XCTAssertEqual(networkMessage, network.localizedDescription + " (NSURLErrorDomain -1009)")
+        #else
+        XCTAssertEqual(networkMessage, network.localizedDescription)
+        #endif
+        let invalid = CloudGraphError.invalid("private response content")
+        XCTAssertEqual(CloudHistoryPresentationError(invalid).localizedDescription, invalid.localizedDescription)
+        XCTAssertFalse(CloudHistoryPresentationError(invalid).localizedDescription.contains("private response content"))
+    }
+}
