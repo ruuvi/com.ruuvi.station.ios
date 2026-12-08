@@ -35,18 +35,21 @@ public protocol RuuviCloud {
     func deleteAccount(email: String) -> Future<Bool, RuuviCloudError>
 
     @discardableResult
+    // swiftlint:disable:next function_parameter_count
     func registerPNToken(
         token: String,
         type: String,
         name: String?,
         data: String?,
-        params: [String: String]?
+        params: [String: String]?,
+        authorization: String
     ) -> Future<Int, RuuviCloudError>
 
     @discardableResult
     func unregisterPNToken(
         token: String?,
-        tokenId: Int?
+        tokenId: Int?,
+        authorization: String
     ) -> Future<Bool, RuuviCloudError>
 
     @discardableResult

@@ -50,6 +50,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         appDelegate?.resetNotificationsBadge()
         appDelegate?.appStateService.applicationDidBecomeActive(UIApplication.shared)
+        appDelegate?.refreshPushRegistration()
         checkDeviceClock(in: scene)
     }
 

@@ -3,7 +3,6 @@ import RuuviService
 import RuuviDaemon
 import RuuviUser
 import RuuviLocal
-import RuuviCore
 import RuuviOntology
 
 protocol RuuviCloudServiceDelegate: AnyObject {
@@ -47,7 +46,6 @@ class RuuviCloudService {
     private let ruuviUser: RuuviUser
 
     private var settings: RuuviLocalSettings
-    private var pnManager: RuuviCorePN
 
     // MARK: - Properties
     weak var delegate: RuuviCloudServiceDelegate?
@@ -66,15 +64,13 @@ class RuuviCloudService {
         cloudNotificationService: RuuviServiceCloudNotification,
         authService: RuuviServiceAuth,
         ruuviUser: RuuviUser,
-        settings: RuuviLocalSettings,
-        pnManager: RuuviCorePN
+        settings: RuuviLocalSettings
     ) {
         self.cloudSyncDaemon = cloudSyncDaemon
         self.cloudNotificationService = cloudNotificationService
         self.authService = authService
         self.ruuviUser = ruuviUser
         self.settings = settings
-        self.pnManager = pnManager
     }
 
     deinit {
@@ -130,13 +126,7 @@ class RuuviCloudService {
         guard ruuviUser.isAuthorized else { return }
 
         // Unregister push notifications
-        if let token = pnManager.fcmToken, !token.isEmpty {
-            cloudNotificationService.unregister(token: token, tokenId: nil)
-                .on(success: { [weak self] _ in
-                    self?.pnManager.fcmToken = nil
-                    self?.pnManager.fcmTokenLastRefreshed = nil
-                })
-        }
+        cloudNotificationService.unregister(token: nil, tokenId: nil)
 
         // Perform logout
         authService.logout()

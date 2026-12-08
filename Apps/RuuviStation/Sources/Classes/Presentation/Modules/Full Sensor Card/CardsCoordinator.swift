@@ -2,7 +2,6 @@ import UIKit
 import RuuviOntology
 import RuuviLocal
 import RuuviService
-import RuuviCore
 import RuuviDaemon
 import RuuviUser
 import RuuviPresenters
@@ -133,8 +132,7 @@ private extension CardsCoordinator {
             cloudNotificationService: r.resolve(RuuviServiceCloudNotification.self)!,
             authService: r.resolve(RuuviServiceAuth.self)!,
             ruuviUser: r.resolve(RuuviUser.self)!,
-            settings: r.resolve(RuuviLocalSettings.self)!,
-            pnManager: r.resolve(RuuviCorePN.self)!
+            settings: r.resolve(RuuviLocalSettings.self)!
         )
 
         let viewController = CardsBaseViewController(

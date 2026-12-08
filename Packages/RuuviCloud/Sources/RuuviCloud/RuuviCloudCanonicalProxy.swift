@@ -30,27 +30,31 @@ public final class RuuviCloudCanonicalProxy: RuuviCloud {
         cloud.deleteAccount(email: email)
     }
 
+    // swiftlint:disable:next function_parameter_count
     public func registerPNToken(
         token: String,
         type: String,
         name: String?,
         data: String?,
-        params: [String: String]?
+        params: [String: String]?,
+        authorization: String
     ) -> Future<Int, RuuviCloudError> {
         cloud.registerPNToken(
             token: token,
             type: type,
             name: name,
             data: data,
-            params: params
+            params: params,
+            authorization: authorization
         )
     }
 
     public func unregisterPNToken(
         token: String?,
-        tokenId: Int?
+        tokenId: Int?,
+        authorization: String
     ) -> Future<Bool, RuuviCloudError> {
-        cloud.unregisterPNToken(token: token, tokenId: tokenId)
+        cloud.unregisterPNToken(token: token, tokenId: tokenId, authorization: authorization)
     }
 
     public func listPNTokens() -> Future<[RuuviCloudPNToken], RuuviCloudError> {

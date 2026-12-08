@@ -600,7 +600,7 @@ private final class BusinessAssembly: Assembly {
                 ruuviUser: user,
                 pnManager: pnManager
             )
-        }
+        }.inObjectScope(.container)
     }
 }
 

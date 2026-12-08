@@ -22,4 +22,5 @@ public enum RuuviServiceError: Error {
     case failedToGetJpegRepresentation
     case failedToFindOrGenerateBackgroundImage
     case isAlreadySyncingLogsWithThisTag
+    case pushTokenIsMissing
 }

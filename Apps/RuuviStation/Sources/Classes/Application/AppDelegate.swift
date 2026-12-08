@@ -76,6 +76,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         )
 
         cloudNotificationService = r.resolve(RuuviServiceCloudNotification.self)
+        refreshPushRegistration()
 
         #if (DEBUG || ALPHA) && canImport(FLEX)
             FLEXManager.shared.registerGlobalEntry(
@@ -136,6 +137,10 @@ extension AppDelegate: MessagingDelegate {
         didReceiveRegistrationToken fcmToken: String?
     ) {
         register(with: fcmToken)
+    }
+
+    func refreshPushRegistration() {
+        register(with: Messaging.messaging().fcmToken ?? pnManager.fcmToken)
     }
 
     private func register(with fcmToken: String?) {

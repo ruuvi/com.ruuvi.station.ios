@@ -1,6 +1,5 @@
 import Foundation
 import RuuviCloud
-import RuuviCore
 import RuuviLocal
 import RuuviPresenters
 import RuuviService
@@ -21,7 +20,6 @@ class MyRuuviAccountConfigurator {
         presenter.errorPresenter = r.resolve(ErrorPresenter.self)
         presenter.activityPresenter = r.resolve(ActivityPresenter.self)
         presenter.authService = r.resolve(RuuviServiceAuth.self)
-        presenter.pnManager = r.resolve(RuuviCorePN.self)
         presenter.cloudNotificationService = r.resolve(RuuviServiceCloudNotification.self)
         presenter.ruuviAppSettingsService = r.resolve(RuuviServiceAppSettings.self)
         presenter.settings = r.resolve(RuuviLocalSettings.self)

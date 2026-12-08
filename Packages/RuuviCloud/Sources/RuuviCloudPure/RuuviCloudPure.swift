@@ -1227,19 +1227,16 @@ public final class RuuviCloudPure: RuuviCloud {
         return promise.future
     }
 
+    // swiftlint:disable:next function_parameter_count
     public func registerPNToken(
         token: String,
         type: String,
         name: String?,
         data: String?,
-        params: [String: String]?
+        params: [String: String]?,
+        authorization: String
     ) -> Future<Int, RuuviCloudError> {
         let promise = Promise<Int, RuuviCloudError>()
-        guard let apiKey = user.apiKey
-        else {
-            promise.fail(error: .notAuthorized)
-            return promise.future
-        }
         let request = RuuviCloudPNTokenRegisterRequest(
             token: token,
             type: type,
@@ -1249,7 +1246,7 @@ public final class RuuviCloudPure: RuuviCloud {
         )
         api.registerPNToken(
             request,
-            authorization: apiKey
+            authorization: authorization
         )
         .on(success: { response in
             promise.succeed(value: response.id)
@@ -1261,7 +1258,8 @@ public final class RuuviCloudPure: RuuviCloud {
 
     public func unregisterPNToken(
         token: String?,
-        tokenId: Int?
+        tokenId: Int?,
+        authorization: String
     ) -> Future<Bool, RuuviCloudError> {
         let promise = Promise<Bool, RuuviCloudError>()
         let request = RuuviCloudPNTokenUnregisterRequest(
@@ -1270,7 +1268,7 @@ public final class RuuviCloudPure: RuuviCloud {
         )
         api.unregisterPNToken(
             request,
-            authorization: user.apiKey
+            authorization: authorization
         )
         .on(success: { _ in
             promise.succeed(value: true)

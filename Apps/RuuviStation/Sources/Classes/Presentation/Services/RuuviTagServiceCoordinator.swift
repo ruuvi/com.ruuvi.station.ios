@@ -963,8 +963,7 @@ class RuuviTagCoordinatorFactory {
             cloudNotificationService: r.resolve(RuuviServiceCloudNotification.self)!,
             authService: r.resolve(RuuviServiceAuth.self)!,
             ruuviUser: r.resolve(RuuviUser.self)!,
-            settings: r.resolve(RuuviLocalSettings.self)!,
-            pnManager: pnManager
+            settings: r.resolve(RuuviLocalSettings.self)!
         )
 
         // Create and return coordinator

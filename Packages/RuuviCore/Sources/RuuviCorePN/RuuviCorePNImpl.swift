@@ -26,10 +26,37 @@ public final class RuuviCorePNImpl: NSObject, RuuviCorePN {
 
     public var fcmTokenId: Int? {
         get {
-            UserDefaults.standard.integer(forKey: pnFCMTokenIdUDKey)
+            UserDefaults.standard.object(forKey: pnFCMTokenIdUDKey) as? Int
         }
         set {
             UserDefaults.standard.set(newValue, forKey: pnFCMTokenIdUDKey)
+        }
+    }
+
+    public var fcmTokenAccount: String? {
+        get {
+            UserDefaults.standard.string(forKey: pnFCMTokenAccountUDKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: pnFCMTokenAccountUDKey)
+        }
+    }
+
+    public var fcmTokenLanguage: String? {
+        get {
+            UserDefaults.standard.string(forKey: pnFCMTokenLanguageUDKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: pnFCMTokenLanguageUDKey)
+        }
+    }
+
+    public var fcmTokenSound: String? {
+        get {
+            UserDefaults.standard.string(forKey: pnFCMTokenSoundUDKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: pnFCMTokenSoundUDKey)
         }
     }
 
@@ -99,6 +126,9 @@ public final class RuuviCorePNImpl: NSObject, RuuviCorePN {
     private let pnTokenDataUDKey = "PushNotificationsManagerImpl.pnTokenDataUDKey"
     private let pnFCMTokenUDKey = "PushNotificationsManagerImpl.pnFCMTokenUDKey"
     private let pnFCMTokenIdUDKey = "PushNotificationsManagerImpl.pnFCMTokenIdUDKey"
+    private let pnFCMTokenAccountUDKey = "PushNotificationsManagerImpl.pnFCMTokenAccountUDKey"
+    private let pnFCMTokenLanguageUDKey = "PushNotificationsManagerImpl.pnFCMTokenLanguageUDKey"
+    private let pnFCMTokenSoundUDKey = "PushNotificationsManagerImpl.pnFCMTokenSoundUDKey"
     private let pnFCMTokenLastRefreshUDKey = "PushNotificationsManagerImpl.pnFCMTokenLastRefreshUDKey"
     private let didAskForRemoteNotificationPermissionUDKey =
         "PushNotificationsManagerImpl.didAskForRemoteNotificationPermissionUDKey"

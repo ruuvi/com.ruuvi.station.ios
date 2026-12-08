@@ -1,7 +1,6 @@
 import Foundation
 import Future
 import RuuviCloud
-import RuuviCore
 import RuuviLocal
 import RuuviLocalization
 import RuuviPresenters
@@ -25,7 +24,6 @@ final class MyRuuviAccountPresenter: MyRuuviAccountModuleInput {
     var alertPresenter: AlertPresenter!
     var errorPresenter: ErrorPresenter!
     var activityPresenter: ActivityPresenter!
-    var pnManager: RuuviCorePN!
     var cloudNotificationService: RuuviServiceCloudNotification!
     var ruuviAppSettingsService: RuuviServiceAppSettings!
     var settings: RuuviLocalSettings!
@@ -153,19 +151,11 @@ extension MyRuuviAccountPresenter {
         ) { [weak self] _ in
             guard let sSelf = self else { return }
             sSelf.activityPresenter.show(with: .loading(message: nil))
-            if let token = sSelf.pnManager.fcmToken, !token.isEmpty {
-                sSelf.cloudNotificationService.unregister(
-                    token: token,
-                    tokenId: nil
-                ).on(success: { _ in
-                    sSelf.pnManager.fcmToken = nil
-                    sSelf.pnManager.fcmTokenLastRefreshed = nil
-                    sSelf.activityPresenter.update(with: .success(message: nil))
-                })
-            }
+            sSelf.cloudNotificationService.unregister(token: nil, tokenId: nil)
 
             sSelf.authService.logout()
                 .on(success: { _ in
+                    sSelf.activityPresenter.update(with: .success(message: nil))
                     sSelf.settings.cloudModeEnabled = false
                     sSelf.viewDidTriggerClose()
                     sSelf.syncViewModel()

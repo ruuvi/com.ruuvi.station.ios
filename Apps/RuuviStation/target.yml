@@ -150,8 +150,11 @@ targets:
       - path: Tests/Unit/Alerts
     dependencies:
       - target: station
+      - package: Future
       - package: Humidity
       - package: Swinject
+      - target: RuuviCloud
+        embed: false
       - target: RuuviCore
         embed: false
       - target: RuuviNotifier
@@ -159,6 +162,8 @@ targets:
       - target: RuuviOntology
         embed: false
       - target: RuuviService
+        embed: false
+      - target: RuuviUser
         embed: false
     settings:
       base:

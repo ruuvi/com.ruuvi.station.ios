@@ -219,6 +219,9 @@ private final class AlertTestPushNotifications: RuuviCorePN {
     var pnTokenData: Data?
     var fcmToken: String?
     var fcmTokenId: Int?
+    var fcmTokenAccount: String?
+    var fcmTokenLanguage: String?
+    var fcmTokenSound: String?
     var fcmTokenLastRefreshed: Date?
 
     func registerForRemoteNotifications() {}
