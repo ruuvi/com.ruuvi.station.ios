@@ -604,6 +604,11 @@ public final class RuuviCloudPure: RuuviCloud {
 
     @discardableResult
     public func set(profileLanguageCode: String) -> Future<String, RuuviCloudError> {
+        set(profileLanguageCode: profileLanguageCode, timestamp: Int(Date().timeIntervalSince1970))
+    }
+
+    @discardableResult
+    public func set(profileLanguageCode: String, timestamp: Int) -> Future<String, RuuviCloudError> {
         let promise = Promise<String, RuuviCloudError>()
         guard let apiKey = user.apiKey
         else {
@@ -613,12 +618,20 @@ public final class RuuviCloudPure: RuuviCloud {
         let request = RuuviCloudApiPostSettingRequest(
             name: .profileLanguageCode,
             value: profileLanguageCode,
-            timestamp: Int(Date().timeIntervalSince1970)
+            timestamp: timestamp
         )
         api.postSetting(request, authorization: apiKey)
             .on(success: { _ in
                 promise.succeed(value: profileLanguageCode)
             }, failure: { [weak self] error in
+                if case .api(.erConflict) = error {
+                    promise.fail(error: .api(error))
+                    return
+                }
+                guard self?.user.apiKey == apiKey else {
+                    promise.fail(error: .notAuthorized)
+                    return
+                }
                 self?.createQueuedRequest(
                     from: request,
                     type: .settings,
@@ -666,7 +679,11 @@ public final class RuuviCloudPure: RuuviCloud {
         }
         let request = RuuviCloudApiGetSettingsRequest()
         api.getSettings(request, authorization: apiKey)
-            .on(success: { response in
+            .on(success: { [weak self] response in
+                guard self?.user.apiKey == apiKey else {
+                    promise.fail(error: .notAuthorized)
+                    return
+                }
                 promise.succeed(value: response.settings)
             }, failure: { error in
                 promise.fail(error: .api(error))

@@ -26,7 +26,7 @@ protocol NewDashboardViewInput: ViewInput {
     )
     func showAlreadyLoggedInAlert(with email: String)
     func showSensorSortingResetConfirmationDialog()
-    func showMarketingConsentPromptIfNeeded()
+    func showAccountPromptsIfNeeded()
 }
 
 extension NewDashboardViewInput {

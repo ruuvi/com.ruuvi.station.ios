@@ -1,6 +1,8 @@
 import UIKit
 
 protocol AppStateService {
+    var pendingSensorCard: UniversalLinkPendingSensorCard { get }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?

@@ -792,7 +792,7 @@ extension DashboardPresenter: SignInBenefitsModuleOutput {
 
         module.dismiss { [weak self] in
             AppUtility.lockOrientation(.all)
-            self?.view?.showMarketingConsentPromptIfNeeded()
+            self?.view?.showAccountPromptsIfNeeded()
         }
     }
 

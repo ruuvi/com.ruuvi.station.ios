@@ -59,6 +59,7 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
     @discardableResult
     public func syncSettings() -> Future<RuuviCloudSettings, RuuviServiceError> {
         let promise = Promise<RuuviCloudSettings, RuuviServiceError>()
+        let profileLanguageAtStart = ruuviLocalSettings.cloudProfileLanguageCode
         let localUserSettings = cloudSyncedUserSettingsStore.readWithFallback()
         let cloudSettings = ruuviCloud.getCloudSettings()
             .mapError { RuuviServiceError.ruuviCloud($0) }
@@ -71,13 +72,14 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
             })
 
         Future.zip(localUserSettings, cloudSettings)
-            .observe(on: .global(qos: .utility))
+            .observe(on: .main)
             .on(success: { [weak self] result in
                 let (localUserSettings, cloudSettings) = result
                 guard let cloudSettings, let sSelf = self else { return }
                 sSelf.syncUserSettings(
                     localUserSettings: localUserSettings,
-                    cloudSettings: cloudSettings
+                    cloudSettings: cloudSettings,
+                    profileLanguageAtStart: profileLanguageAtStart
                 )
                 promise.succeed(value: cloudSettings)
             }, failure: { [weak self] error in
@@ -763,19 +765,31 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
 
     private func syncUserSettings(
         localUserSettings: [RuuviUserSetting],
-        cloudSettings: RuuviCloudSettings
+        cloudSettings: RuuviCloudSettings,
+        profileLanguageAtStart: String?
     ) {
         let localSettingsByKey = userSettingsByKey(localUserSettings)
         let cloudSettingsByKey = userSettingsByKey(cloudSettings.userSettings)
         var cloudSettingsToSave = [RuuviUserSetting]()
 
+        // A stale language response must also skip the corresponding save or upload.
+        func applyIfCurrent(_ setting: RuuviCloudApiSetting, _ value: RuuviUserSetting) -> Bool {
+            if setting == .profileLanguageCode {
+                return ruuviLocalSettings.setCloudProfileLanguageCode(
+                    Language.normalizedProfileCode(value.value),
+                    ifCurrent: profileLanguageAtStart
+                )
+            }
+            setting.apply(userSetting: value, to: ruuviLocalSettings)
+            return true
+        }
+
         RuuviCloudApiSetting.cloudSyncedUserSettings.forEach { setting in
             let localSetting = localSettingsByKey[setting.key]
             let cloudSetting = cloudSettingsByKey[setting.key]
-            let syncAction = syncAction(
-                localSetting: localSetting,
-                cloudSetting: cloudSetting
-            )
+            let syncAction = setting == .profileLanguageCode
+                ? profileLanguageSyncAction(localSetting: localSetting, cloudSetting: cloudSetting)
+                : syncAction(localSetting: localSetting, cloudSetting: cloudSetting)
 
             switch syncAction {
             case .keepLocalAndQueue:
@@ -785,12 +799,7 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
                 // Earlier keys in this sync pass can mutate shared UserDefaults.
                 // Re-apply the local winner so timestamp conflict resolution is
                 // reflected in the active settings, not only in SQL.
-                if setting.isAppliedFromCloud {
-                    setting.apply(
-                        userSetting: localSetting,
-                        to: ruuviLocalSettings
-                    )
-                }
+                if setting.isAppliedFromCloud && !applyIfCurrent(setting, localSetting) { return }
                 if shouldUploadLocalSetting(localSetting, over: cloudSetting) {
                     setting.upload(
                         userSetting: localSetting,
@@ -798,17 +807,16 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
                     )
                 }
             case .updateLocal:
-                if let cloudSetting {
-                    setting.apply(
-                        userSetting: cloudSetting,
-                        to: ruuviLocalSettings
-                    )
+                if let cloudSetting, applyIfCurrent(setting, cloudSetting) {
                     cloudSettingsToSave.append(cloudSetting)
                 }
             case .noAction:
-                if cloudSetting == nil {
-                    uploadMissingCloudUserSetting(setting)
-                }
+                guard cloudSetting == nil,
+                      let fallback = setting.missingCloudUserSetting(
+                          from: ruuviLocalSettings,
+                          lastUpdated: UserSettingTimestamp.current()
+                      ), applyIfCurrent(setting, fallback) else { return }
+                setting.upload(userSetting: fallback, using: ruuviCloud)
             }
         }
 
@@ -818,6 +826,24 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
         cloudSyncedUserSettingsStore.saveSyncedSettings(cloudSettingsToSave)
             .observe(on: .global(qos: .utility))
             .on()
+    }
+
+    private func profileLanguageSyncAction(
+        localSetting: RuuviUserSetting?,
+        cloudSetting: RuuviUserSetting?
+    ) -> SyncAction {
+        guard let cloudSetting else { return localSetting == nil ? .noAction : .keepLocalAndQueue }
+        if let localTimestamp = localSetting?.lastUpdated,
+           localTimestamp > (cloudSetting.lastUpdated ?? .distantPast) {
+            return .keepLocalAndQueue
+        }
+        let profileCode = Language.normalizedProfileCode(cloudSetting.value)
+        if localSetting?.lastUpdated == cloudSetting.lastUpdated,
+           localSetting?.value == cloudSetting.value,
+           ruuviLocalSettings.cloudProfileLanguageCode == profileCode {
+            return .noAction
+        }
+        return .updateLocal
     }
 
     private func syncAction(
@@ -847,25 +873,6 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
             return true
         }
         return localSetting.value != cloudSetting.value
-    }
-
-    private func uploadMissingCloudUserSetting(
-        _ setting: RuuviCloudApiSetting
-    ) {
-        guard let fallbackSetting = setting.missingCloudUserSetting(
-            from: ruuviLocalSettings,
-            lastUpdated: UserSettingTimestamp.current()
-        ) else {
-            return
-        }
-        setting.apply(
-            userSetting: fallbackSetting,
-            to: ruuviLocalSettings
-        )
-        setting.upload(
-            userSetting: fallbackSetting,
-            using: ruuviCloud
-        )
     }
 
     private func imageSyncs(cloudSensors: [AnyCloudSensor], localSensors: [AnyRuuviTagSensor])

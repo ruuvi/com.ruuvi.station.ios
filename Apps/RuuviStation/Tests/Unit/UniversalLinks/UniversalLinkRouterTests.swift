@@ -4,6 +4,21 @@ import XCTest
 
 @MainActor
 final class UniversalLinkRouterTests: XCTestCase {
+    func testMissingSensorReleasesOnePromptWhenTheLinkExpires() throws {
+        let pending = UniversalLinkPendingSensorCard()
+        let link = try XCTUnwrap(UniversalLinkSensorCard(percentEncodedPath: "/dashboard/AA:BB:CC:DD:EE:FF"))
+        let now = Date()
+        pending.set(link, now: now)
+        let recheck = expectation(description: "Recheck the latest profile")
+        XCTAssertTrue(pending.deferIfPending { XCTFail("A later recheck supersedes this one") })
+        XCTAssertTrue(pending.deferIfPending { recheck.fulfill() })
+        XCTAssertEqual(pending.current(now: now.addingTimeInterval(9)), link)
+        XCTAssertNil(pending.current(now: now.addingTimeInterval(UniversalLinkPendingSensorCard.lifetime)))
+        pending.clear()
+        wait(for: [recheck], timeout: 1)
+        XCTAssertFalse(pending.deferIfPending { XCTFail("There is no link left") })
+    }
+
     func testRouterDefersWithoutADashboard() throws {
         let link = try XCTUnwrap(UniversalLinkSensorCard(percentEncodedPath: "/dashboard/AA:BB:CC:DD:EE:FF"))
 

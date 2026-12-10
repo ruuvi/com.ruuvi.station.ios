@@ -292,10 +292,14 @@ extension DashboardViewController {
         super.viewDidAppear(animated)
         isReadyForAnimations = true
         AppUtility.lockOrientation(.all)
-        showMarketingConsentPromptIfNeeded()
+        showAccountPromptsIfNeeded()
     }
 
-    func showMarketingConsentPromptIfNeeded() {
+    func showAccountPromptsIfNeeded() {
+        // The first profile sync can finish while sign-in still covers the dashboard.
+        let sceneDelegate = viewIfLoaded?.window?.windowScene?.delegate as? SceneDelegate
+        sceneDelegate?.showLanguagePromptIfNeeded()
+        guard sceneDelegate?.isRoutingSensorCard != true else { return }
         marketingConsentPromptCoordinator?.presentIfNeeded(from: self)
     }
 
@@ -676,7 +680,7 @@ private extension DashboardViewController {
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in self?.showMarketingConsentPromptIfNeeded() }
+        ) { [weak self] _ in self?.showAccountPromptsIfNeeded() }
     }
 
     func configureAlertRefreshOnAppDidBecomeActive() {

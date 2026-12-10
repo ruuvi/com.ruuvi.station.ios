@@ -324,10 +324,11 @@ final class UniversalLinkSensorCardRoutingTests: XCTestCase {
         coordinator.processUniversalLink(url: try XCTUnwrap(URL(string: alertsUrl)))
         waitForMainQueue()
         XCTAssertEqual(router.sensorCardLinks.count, 1)
-        XCTAssertNotNil(pending.current())
+        let prompt = expectation(description: "Recheck the language after opening the card")
+        XCTAssertTrue(pending.deferIfPending { prompt.fulfill() })
 
         snapshots.append(makeSnapshot(id: "synced", mac: "AA:BB:CC:DD:EE:FF"))
-        wait(for: [opened], timeout: 2)
+        wait(for: [opened, prompt], timeout: 2, enforceOrder: true)
         coordinator.processPendingSensorCardLink()
         waitForMainQueue()
         XCTAssertEqual(router.sensorCardLinks.count, 2)
