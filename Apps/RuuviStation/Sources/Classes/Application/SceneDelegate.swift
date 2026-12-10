@@ -1,6 +1,7 @@
 import RuuviAnalytics
 import RuuviLocal
 import RuuviLocalization
+import RuuviService
 import RuuviUser
 import UIKit
 
@@ -8,11 +9,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     private var appRouter: AppRouter?
+    private var languageObservers: [NSObjectProtocol] = []
     private let deviceClockSnackbar = SnackbarPresenter(duration: 8)
     private var deviceClockCheckTask: Task<Void, Never>?
 
     private var appDelegate: AppDelegate? {
         UIApplication.shared.delegate as? AppDelegate
+    }
+
+    deinit {
+        languageObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     func scene(
@@ -27,18 +33,24 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         beginMeasurementFreshnessSession()
 
-        let appRouter = AppRouter()
-        appRouter.settings = settings
-        appRouter.ruuviAnalytics = resolver.resolve(RuuviAnalytics.self)
-
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = appRouter.viewController
         window.overrideUserInterfaceStyle = settings?.theme.uiInterfaceStyle ?? .unspecified
+        self.window = window
+        installRootController()
         window.makeKeyAndVisible()
 
-        self.window = window
-        self.appRouter = appRouter
-
+        languageObservers.forEach(NotificationCenter.default.removeObserver)
+        let center = NotificationCenter.default
+        languageObservers = [
+            center.addObserver(forName: .LanguageDidChange, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.applyProfileLanguage()
+                }
+            },
+            center.addObserver(forName: .RuuviAuthServiceDidLogout, object: nil, queue: .main) { [weak self] _ in
+                self?.resetProfileLanguage()
+            },
+        ]
         handleConnectionOptions(connectionOptions)
     }
 
@@ -89,6 +101,29 @@ extension SceneDelegate {
 }
 
 private extension SceneDelegate {
+    func installRootController() {
+        let resolver = AppAssembly.shared.assembler.resolver
+        let router = AppRouter()
+        router.settings = appDelegate?.settings ?? resolver.resolve(RuuviLocalSettings.self)
+        router.ruuviAnalytics = resolver.resolve(RuuviAnalytics.self)
+        window?.rootViewController = router.viewController
+        appRouter = router
+    }
+
+    func applyProfileLanguage() {
+        let resolver = AppAssembly.shared.assembler.resolver
+        let user = resolver.resolve(RuuviUser.self)
+        let code = user?.isAuthorized == true ? appDelegate?.settings.cloudProfileLanguageCode : nil
+        RuuviLocalization.useProfileLanguage(code)
+        installRootController()
+    }
+
+    func resetProfileLanguage() {
+        RuuviLocalization.useProfileLanguage(nil)
+        guard let delegate = appDelegate, delegate.settings.language != delegate.deviceAppLanguage else { return }
+        delegate.settings.language = delegate.deviceAppLanguage
+    }
+
     func checkDeviceClock(in scene: UIScene) {
         guard deviceClockCheckTask == nil else { return }
         deviceClockCheckTask = Task { [weak self, weak scene] in

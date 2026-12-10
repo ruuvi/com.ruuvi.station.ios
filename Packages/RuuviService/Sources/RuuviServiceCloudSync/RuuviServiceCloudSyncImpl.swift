@@ -59,6 +59,7 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
     @discardableResult
     public func syncSettings() -> Future<RuuviCloudSettings, RuuviServiceError> {
         let promise = Promise<RuuviCloudSettings, RuuviServiceError>()
+        let profileLanguageAtStart = ruuviLocalSettings.cloudProfileLanguageCode
         let localUserSettings = cloudSyncedUserSettingsStore.readWithFallback()
         let cloudSettings = ruuviCloud.getCloudSettings()
             .mapError { RuuviServiceError.ruuviCloud($0) }
@@ -71,13 +72,14 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
             })
 
         Future.zip(localUserSettings, cloudSettings)
-            .observe(on: .global(qos: .utility))
+            .observe(on: .main)
             .on(success: { [weak self] result in
                 let (localUserSettings, cloudSettings) = result
                 guard let cloudSettings, let sSelf = self else { return }
                 sSelf.syncUserSettings(
                     localUserSettings: localUserSettings,
-                    cloudSettings: cloudSettings
+                    cloudSettings: cloudSettings,
+                    profileLanguageAtStart: profileLanguageAtStart
                 )
                 promise.succeed(value: cloudSettings)
             }, failure: { [weak self] error in
@@ -761,19 +763,24 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
 
     private func syncUserSettings(
         localUserSettings: [RuuviUserSetting],
-        cloudSettings: RuuviCloudSettings
+        cloudSettings: RuuviCloudSettings,
+        profileLanguageAtStart: String?
     ) {
         let localSettingsByKey = userSettingsByKey(localUserSettings)
         let cloudSettingsByKey = userSettingsByKey(cloudSettings.userSettings)
         var cloudSettingsToSave = [RuuviUserSetting]()
 
         RuuviCloudApiSetting.cloudSyncedUserSettings.forEach { setting in
+            // A settings response can arrive after a language selection on this device.
+            if setting == .profileLanguageCode,
+               profileLanguageAtStart != ruuviLocalSettings.cloudProfileLanguageCode {
+                return
+            }
             let localSetting = localSettingsByKey[setting.key]
             let cloudSetting = cloudSettingsByKey[setting.key]
-            let syncAction = syncAction(
-                localSetting: localSetting,
-                cloudSetting: cloudSetting
-            )
+            let syncAction = setting == .profileLanguageCode
+                ? profileLanguageSyncAction(localSetting: localSetting, cloudSetting: cloudSetting)
+                : syncAction(localSetting: localSetting, cloudSetting: cloudSetting)
 
             switch syncAction {
             case .keepLocalAndQueue:
@@ -816,6 +823,25 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
         cloudSyncedUserSettingsStore.saveSyncedSettings(cloudSettingsToSave)
             .observe(on: .global(qos: .utility))
             .on()
+    }
+
+    private func profileLanguageSyncAction(
+        localSetting: RuuviUserSetting?,
+        cloudSetting: RuuviUserSetting?
+    ) -> SyncAction {
+        guard let cloudSetting else { return localSetting == nil ? .noAction : .keepLocalAndQueue }
+        if let localTimestamp = localSetting?.lastUpdated,
+           localTimestamp > (cloudSetting.lastUpdated ?? .distantPast) {
+            return .keepLocalAndQueue
+        }
+        let language = Language(localeTag: cloudSetting.value) ?? .english
+        if localSetting?.lastUpdated == cloudSetting.lastUpdated,
+           localSetting?.value == cloudSetting.value,
+           ruuviLocalSettings.cloudProfileLanguageCode == language.rawValue,
+           ruuviLocalSettings.language == language {
+            return .noAction
+        }
+        return .updateLocal
     }
 
     private func syncAction(

@@ -340,9 +340,13 @@ extension RuuviCloudApiSetting {
                 settings.marketingPreference = $0
             }
         case .profileLanguageCode:
-            return update(settings.cloudProfileLanguageCode, Optional(value)) {
+            let language = Language(localeTag: value) ?? .english
+            let updated = update(settings.cloudProfileLanguageCode, Optional(language.rawValue)) {
                 settings.cloudProfileLanguageCode = $0
             }
+            if settings.language == language { return updated }
+            settings.language = language
+            return true
         case .dashboardSensorOrder:
             guard let value = RuuviCloudApiHelper.jsonArrayFromString(value) else { return false }
             return update(settings.dashboardSensorOrder, value) {

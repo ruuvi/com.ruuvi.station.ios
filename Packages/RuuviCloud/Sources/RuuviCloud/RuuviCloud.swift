@@ -200,6 +200,9 @@ public protocol RuuviCloud {
     func set(profileLanguageCode: String) -> Future<String, RuuviCloudError>
 
     @discardableResult
+    func set(profileLanguageCode: String, timestamp: Int) -> Future<String, RuuviCloudError>
+
+    @discardableResult
     func set(dashboardSensorOrder: [String]) -> Future<[String], RuuviCloudError>
 
     @discardableResult
@@ -271,6 +274,10 @@ public enum RuuviCloudRequestStateType: String {
 }
 
 public extension RuuviCloud {
+    func set(profileLanguageCode: String, timestamp _: Int) -> Future<String, RuuviCloudError> {
+        set(profileLanguageCode: profileLanguageCode)
+    }
+
     func upload(
         imageData: Data, mimeType: MimeType, lastUpdated: Date,
         progress: ((MACIdentifier, Double) -> Void)?, for macId: MACIdentifier

@@ -70,7 +70,7 @@ final class RuuviLocalSettingsUserDefaults: RuuviLocalSettings {
 
     private let languageUDKey = "SettingsUserDegaults.languageUDKey"
 
-    @UserDefault("SettingsUserDefaults.cardToOpenFromWidgetKey", defaultValue: nil)
+    @UserDefault("SettingsUserDefaults.cloudProfileLanguageCode", defaultValue: nil)
     var cloudProfileLanguageCode: String?
 
     var humidityUnit: HumidityUnit {
@@ -1050,6 +1050,7 @@ final class RuuviLocalSettingsUserDefaults: RuuviLocalSettings {
             "SettingsUserDefaults.pushAlertDisabled",
             "SettingsUserDefaults.marketingPreference",
             "SettingsUserDefaults.cardToOpenFromWidgetKey",
+            "SettingsUserDefaults.cloudProfileLanguageCode",
         ]
 
         keys.forEach(UserDefaults.standard.removeObject(forKey:))

@@ -347,6 +347,10 @@ public final class RuuviCloudCanonicalProxy: RuuviCloud {
         cloud.set(profileLanguageCode: profileLanguageCode)
     }
 
+    public func set(profileLanguageCode: String, timestamp: Int) -> Future<String, RuuviCloudError> {
+        cloud.set(profileLanguageCode: profileLanguageCode, timestamp: timestamp)
+    }
+
     public func set(dashboardSensorOrder: [String]) -> Future<[String], RuuviCloudError> {
         cloud.set(dashboardSensorOrder: dashboardSensorOrder)
     }

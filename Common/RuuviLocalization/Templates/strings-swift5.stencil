@@ -49,7 +49,9 @@ import Foundation
     {% elif param.lookupFunction %}
     {{accessModifier}} static var {{string.name|swiftIdentifier:"pretty"|lowerFirstWord|escapeReservedKeywords}}: String { return {{enumName}}.tr("{{table}}", "{{string.key}}", fallback: "{{translation}}") }
     {% else %}
-    {{accessModifier}} static let {{string.name|swiftIdentifier:"pretty"|lowerFirstWord|escapeReservedKeywords}} = {{enumName}}.tr("{{table}}", "{{string.key}}", fallback: "{{translation}}")
+    {{accessModifier}} static var {{string.name|swiftIdentifier:"pretty"|lowerFirstWord|escapeReservedKeywords}}: String {
+        {{enumName}}.tr("{{table}}", "{{string.key}}", fallback: "{{translation}}")
+    }
     {{accessModifier}} static func {{string.name|swiftIdentifier:"pretty"|lowerFirstWord|escapeReservedKeywords}}(_ locale: Locale? = nil) -> String {
         {{enumName}}.tr("{{table}}", "{{string.key}}", fallback: "{{translation}}", locale: locale)
     }
@@ -81,13 +83,25 @@ import Foundation
 // MARK: - Implementation Details
 
 extension {{enumName}} {
+    private static let appLocaleKey = "RuuviLocalization.appLocale"
+
+    {{accessModifier}} static func useProfileLanguage(_ languageCode: String?) {
+        UserDefaults.standard.set(languageCode, forKey: appLocaleKey)
+    }
+
     private static func tr(_ table: String, _ key: String, _ args: CVarArg..., fallback value: String, locale: Locale? = nil) -> String {
         {% if param.lookupFunction %}
         let format = {{ param.lookupFunction }}(key, table, value)
         {% else %}
+        let selectedLocale = locale ?? UserDefaults.standard.string(forKey: appLocaleKey).map(Locale.init(identifier:))
+        let languageCode: String?
+        if #available(iOS 16, macOS 13, *) {
+            languageCode = selectedLocale?.language.languageCode?.identifier
+        } else {
+            languageCode = selectedLocale?.languageCode
+        }
         let format: String
-        if let locale,
-        let languageCode = locale.language.languageCode?.identifier,
+        if let languageCode,
         let bundle = BundleToken.bundle.path(
             forResource: languageCode,
             ofType: "lproj"
@@ -98,7 +112,11 @@ extension {{enumName}} {
         }
         
         {% endif %}
+        {% if param.lookupFunction %}
         return String(format: format, locale: locale ?? Locale.current, arguments: args)
+        {% else %}
+        return String(format: format, locale: selectedLocale ?? Locale.current, arguments: args)
+        {% endif %}
     }
 }
 {% if not param.bundle and not param.lookupFunction %}
