@@ -68,6 +68,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortrait]
         UILaunchStoryboardName: LaunchScreen
+        UIPrefersShowingLanguageSettings: true
         BGTaskSchedulerPermittedIdentifiers: [com.ruuvi.station.BackgroundProcessServiceiOS13.dataPruning]
         FirebaseMessagingAutoInitEnabled: false
         LSApplicationQueriesSchemes: [https, http, mailto]
@@ -225,6 +226,16 @@ targets:
       - path: Tests/Unit/SignIn
     dependencies:
       - target: station
+      - target: RuuviCloud
+        embed: false
+      - target: RuuviLocal
+        embed: false
+      - target: RuuviOntology
+        embed: false
+      - target: RuuviPresenters
+        embed: false
+      - target: RuuviService
+        embed: false
       - target: RuuviUser
         embed: false
     settings:

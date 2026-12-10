@@ -77,6 +77,7 @@ final class UniversalLinkPendingSensorCard {
 
     private var link: UniversalLinkSensorCard?
     private var expiryDate = Date.distantPast
+    private var onFinish: (() -> Void)?
 
     func set(_ link: UniversalLinkSensorCard, now: Date = Date()) {
         self.link = link
@@ -86,12 +87,22 @@ final class UniversalLinkPendingSensorCard {
     /// The link, while it is still valid.
     func current(now: Date = Date()) -> UniversalLinkSensorCard? {
         if now >= expiryDate {
-            link = nil
+            clear()
         }
         return link
     }
 
+    /// Multiple foreground and sync events only need one recheck after routing.
+    func deferIfPending(_ action: @escaping () -> Void) -> Bool {
+        guard current() != nil else { return false }
+        onFinish = action
+        return true
+    }
+
     func clear() {
         link = nil
+        guard let onFinish else { return }
+        self.onFinish = nil
+        DispatchQueue.main.async(execute: onFinish)
     }
 }

@@ -11,6 +11,10 @@ extension RuuviCloudApiSetting {
         guard userSetting.key == key else {
             return false
         }
+        if self == .profileLanguageCode, let updatedAt = userSetting.lastUpdated {
+            cloud.set(profileLanguageCode: userSetting.value, timestamp: Int(updatedAt.timeIntervalSince1970)).on()
+            return true
+        }
         return upload(value: userSetting.value, using: cloud)
     }
 
