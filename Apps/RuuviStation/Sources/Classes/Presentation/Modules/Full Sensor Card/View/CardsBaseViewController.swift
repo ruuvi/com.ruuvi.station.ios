@@ -317,6 +317,7 @@ final class CardsBaseViewController: UIViewController {
         isScreenVisible = true
         freshnessBinding.bind(currentSnapshot, service: freshnessService)
         updateTimestampLabel()
+        refreshNativeTabBarPlacement()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -787,11 +788,6 @@ extension CardsBaseViewController {
         super.viewDidLayoutSubviews()
         headerWindowControlsInset?.update()
         updateNativeTabBarLayout()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        refreshNativeTabBarPlacement()
     }
 
     override func viewWillTransition(
