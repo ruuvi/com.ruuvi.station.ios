@@ -205,6 +205,38 @@ final class CloudGraphTransportTests: XCTestCase {
         await fulfillment(of: [stopped], timeout: 2)
     }
 
+    func testRawHistoryFailureIsCapturedInTheSafeReport() async throws {
+        let diagnostics = CloudHistoryDiagnostics.shared
+        let wasEnabled = diagnostics.isEnabled
+        diagnostics.setEnabled(true)
+        diagnostics.clear()
+        defer { diagnostics.clear(); diagnostics.setEnabled(wasEnabled) }
+        GraphMockProtocol.handler = { _ in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "result": "error", "code": "ER_INVALID_ARGUMENT",
+                "error": "`since` is after `until` or in the future.",
+                "private": "private-response-content",
+            ])
+            return (400, [:], data)
+        }
+        do {
+            _ = try await CloudHistoryTransport.load(
+                CloudHistoryPageQuery(sensor: sensor, since: 100, until: 200, mode: .sparse),
+                baseURL: URL(string: "https://testnet.ruuvi.com")!, authorization: "private-credential", session: session)
+            XCTFail("HTTP 400 must still fail")
+        } catch let error as CloudGraphError {
+            guard case .http(400, _) = error else { return XCTFail("Unexpected error") }
+        }
+        let report = diagnostics.text()
+        XCTAssertTrue(report.contains("GET /get server=test"))
+        XCTAssertTrue(report.contains("http=400"))
+        XCTAssertTrue(report.contains("ER_INVALID_ARGUMENT"))
+        XCTAssertTrue(report.contains("error=`since` is after `until` or in the future."))
+        XCTAssertFalse(report.contains("private-credential"))
+        XCTAssertFalse(report.contains("private-response-content"))
+        XCTAssertFalse(report.contains(sensor))
+    }
+
     private func load() async throws -> CloudGraphResponse {
         try await CloudGraphTransport.load(
             CloudGraphQuery(sensors: [sensor], since: 100, until: 200),

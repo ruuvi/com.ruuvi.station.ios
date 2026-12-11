@@ -48,6 +48,7 @@ final class PaginatedCloudGraphLoader {
     deinit { contextTask?.cancel(); overviewTask?.cancel(); detailTask?.cancel(); timer?.invalidate() }
 
     func stop(clear: Bool = false) {
+        if let query { CloudHistoryDiagnostics.shared.graph(.stopped, query: query) }
         generation = UUID()
         contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil
         overviewTask?.cancel(); overviewTask = nil
@@ -81,6 +82,7 @@ final class PaginatedCloudGraphLoader {
             let query = try CloudGraphQuery(sensors: [sensor], since: selected?.lowerBound ?? max(0, until - Int64(hours) * 3600),
                                             until: selected?.upperBound ?? until, metrics: metrics)
             self.query = query
+            CloudHistoryDiagnostics.shared.graph(selected == nil ? .openedRolling : .openedCustom, query: query)
             let selection = selected.map { "fixed:\($0.lowerBound):\($0.upperBound)" } ?? "rolling:\(hours)"
             let key = "plot-v1|\(revision)|\(metrics.map(\.rawValue).joined(separator: ","))|\(selection)"
             previewKey = key
@@ -206,6 +208,8 @@ final class PaginatedCloudGraphLoader {
                 try Task.checkCancellation()
                 guard self.scope() == scope else { throw CloudGraphError.unauthorized }
                 if !silent { self.progress(nil) }
+                CloudHistoryDiagnostics.shared.graph(silent ? .refresh : (request == nil ? .overview : .detail),
+                                                      query: query)
                 let began = ProcessInfo.processInfo.systemUptime
                 let stream = CloudHistoryStream.snapshots(query: query, scope: scope, cache: self.cache, now: self.clock(),
                                                          decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
@@ -217,6 +221,9 @@ final class PaginatedCloudGraphLoader {
                     guard generation == self.generation else { return }
                     guard self.scope() == scope else { throw CloudGraphError.unauthorized }
                     guard self.apply(update, request: request, previous: previousSeries, silent: silent) else { return }
+                    if update.complete {
+                        CloudHistoryDiagnostics.shared.graph(.completed, query: query, progress: update)
+                    }
                     let plotted = query.metrics.map { update.series.samples($0).count }.max() ?? 0
                     GraphInteractionDiagnostics.record("raw_history pages=\(update.networkPages) cached=\(update.cachedPages)"
                         + " readings=\(update.readings) points=\(plotted) complete=\(update.complete)"
@@ -284,6 +291,7 @@ final class PaginatedCloudGraphLoader {
     }
 
     private func handle(_ error: Error, reportFailure: Bool = true) {
+        if let query { CloudHistoryDiagnostics.shared.graph(.failed, query: query) }
         var lostAccess = false
         var retry: TimeInterval? = 60
         if let error = error as? CloudGraphError {
@@ -363,6 +371,7 @@ private extension PaginatedCloudGraphLoader {
             defer { if self.contextID == id { self.contextTask = nil } }
             do {
                 if !network { try await Task.sleep(nanoseconds: 80_000_000) }
+                if network { CloudHistoryDiagnostics.shared.graph(.prefetch, query: contextQuery) }
                 let stream = CloudHistoryStream.snapshots(query: contextQuery, scope: scope, cache: self.cache, now: self.clock(),
                     decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
                     refresh: policy, local: self.local, load: self.load, decode: decode)

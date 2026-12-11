@@ -27,6 +27,7 @@ targets:
     - path: Tests/RuuviCloudTests/CloudGraphTransportTests.swift
     - path: Tests/RuuviCloudTests/CloudHistoryPaginationTests.swift
     - path: Tests/RuuviCloudTests/CloudHistoryRetryTests.swift
+    - path: Tests/RuuviCloudTests/CloudHistoryDiagnosticsTests.swift
     - path: Tests/RuuviCloudTests/CloudHistorySamplingTests.swift
     - path: Tests/RuuviCloudTests/CloudHistoryExportPagingTests.swift
     dependencies:
