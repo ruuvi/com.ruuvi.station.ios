@@ -732,6 +732,8 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
                             cloudRecord: $0.record
                         )
                     }
+                    // The latest cloud measurement dates above are current as of this sync.
+                    sSelf.ruuviLocalSyncState.setCloudMeasurementSyncDate(Date())
                     let addLatestPointToHistory = denseSensors.map {
                         sSelf.addLatestRecordToHistory(
                             ruuviTag: $0.sensor.ruuviTagSensor,
@@ -960,6 +962,11 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
                                     for: localSensor.macId,
                                     downloadFull: nil
                                 )
+                                // A sensor added again later must not inherit this date.
+                                self.ruuviLocalSyncState.setLatestCloudMeasurementDate(
+                                    nil,
+                                    for: localSensor.macId
+                                )
                                 return self.ruuviPool.delete(localSensor)
                             }
 
@@ -976,6 +983,10 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
                                 return nil
                             }
 
+                            self.ruuviLocalSyncState.setLatestCloudMeasurementDate(
+                                nil,
+                                for: localSensor.macId
+                            )
                             let unclaimed = localSensor.unclaimed()
                             updatedSensors.insert(unclaimed.any)
                             return self.ruuviPool.update(unclaimed)
@@ -1153,6 +1164,10 @@ public final class RuuviServiceCloudSyncImpl: RuuviServiceCloudSync {
             promise.succeed(value: false)
             return promise.future
         }
+
+        // The cloud connection alert follows the cloud, even when a newer Bluetooth
+        // measurement keeps this record out of the latest-record table.
+        ruuviLocalSyncState.advanceLatestCloudMeasurementDate(to: cloudRecord.date, for: ruuviTag.id.mac)
 
         // The dense response may still contain stale editable metadata after a
         // local-wins collision. Re-read the resolved sensor before changing its

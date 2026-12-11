@@ -1,5 +1,6 @@
 // swiftlint:disable file_length
 import Foundation
+import RuuviLocal
 import RuuviOntology
 import RuuviLocalization
 #if DEBUG || ALPHA
@@ -519,8 +520,7 @@ public extension RuuviNotifierImpl {
             case .cloudConnection:
                 let isCloudConnection = processCloudConnection(
                     alertType: type,
-                    identifier: identifier,
-                    record: record
+                    identifier: identifier
                 )
                 isTriggered = isTriggered || isCloudConnection
                 notify(
@@ -1839,34 +1839,17 @@ extension RuuviNotifierImpl {
 
     private func processCloudConnection(
         alertType: AlertType,
-        identifier: MACIdentifier?,
-        record: RuuviTagSensorRecord
+        identifier: MACIdentifier?
     ) -> Bool {
-        guard let identifier else { return false }
+        guard let identifier,
+              case let .cloudConnection(unseenDuration) = ruuviAlertService
+              .alert(for: identifier.value, of: alertType)
+        else { return false }
 
-        if case let .cloudConnection(unseenDuration) = ruuviAlertService
-            .alert(
-                for: identifier.value,
-                of: alertType
-            ) {
-            let calendar = Calendar.current
-            let thresholdDateTime = calendar.date(
-                byAdding: .second, value: -Int(unseenDuration), to: Date()
-            ) ?? Date()
-
-            // Check the last successful system sync with the cloud
-            if let lastSystemCloudSyncDate = localSyncState.getSyncDate() {
-                // If the sync date is earlier than our threshold, don't trigger the alert
-                if lastSystemCloudSyncDate < thresholdDateTime {
-                    return false
-                }
-            }
-
-            // If the measurement date is earlier than our threshold, trigger the alert
-            return record.date < thresholdDateTime
-        }
-
-        // Default case, don't trigger alert
-        return false
+        return RuuviCloudConnectionAlert.isTriggered(
+            latestCloudMeasurement: localSyncState.getLatestCloudMeasurementDate(for: identifier),
+            lastCloudSync: localSyncState.getCloudMeasurementSyncDate(),
+            unseenDuration: unseenDuration
+        )
     }
 }

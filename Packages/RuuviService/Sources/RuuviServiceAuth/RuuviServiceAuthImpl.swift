@@ -100,6 +100,7 @@ private extension RuuviServiceAuthImpl {
         // Clean up sync state data
         if let macId = sensor.macId {
             localSyncState.setSyncDate(nil, for: macId)
+            localSyncState.setLatestCloudMeasurementDate(nil, for: macId)
             localSyncState.setGattSyncDate(nil, for: macId)
             localSyncState.setAutoGattSyncAttemptDate(nil, for: macId)
             settings.setOwnerCheckDate(for: macId, value: nil)

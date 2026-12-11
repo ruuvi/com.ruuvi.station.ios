@@ -26,11 +26,18 @@ public final class RuuviTagCardSnapshot: ObservableObject, Hashable, Equatable {
     @Published var capabilities: RuuviTagCardSnapshotCapabilities
     @Published var lastUpdated: Date?
     @Published private(set) var isOutdated = false
+    /// Date of the latest measurement the cloud holds, even when `lastUpdated` came over Bluetooth.
+    @Published private(set) var latestCloudMeasurementDate: Date?
 
     @MainActor
     func updateMeasurementFreshness(_ isOutdated: Bool) {
         guard self.isOutdated != isOutdated else { return }
         self.isOutdated = isOutdated
+    }
+
+    func updateLatestCloudMeasurementDate(_ date: Date?) {
+        guard latestCloudMeasurementDate != date else { return }
+        latestCloudMeasurementDate = date
     }
 
     public var anyIndicatorAlertPublisher: AnyPublisher<[RuuviTagCardSnapshotAlertConfig], Never> {
@@ -87,7 +94,8 @@ public final class RuuviTagCardSnapshot: ObservableObject, Hashable, Equatable {
         lhs.ownership == rhs.ownership &&
         lhs.calibration == rhs.calibration &&
         lhs.capabilities == rhs.capabilities &&
-        lhs.lastUpdated == rhs.lastUpdated
+        lhs.lastUpdated == rhs.lastUpdated &&
+        lhs.latestCloudMeasurementDate == rhs.latestCloudMeasurementDate
     }
 }
 

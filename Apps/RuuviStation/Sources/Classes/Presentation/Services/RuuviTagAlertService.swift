@@ -26,6 +26,7 @@ class RuuviTagAlertService {
     private let alertService: RuuviServiceAlert
     private let alertHandler: RuuviNotifier
     private let settings: RuuviLocalSettings
+    private let localSyncState: RuuviLocalSyncState
     private let pushNotificationsManager: RuuviCorePN
 
     // MARK: - Properties
@@ -67,11 +68,13 @@ class RuuviTagAlertService {
         alertService: RuuviServiceAlert,
         alertHandler: RuuviNotifier,
         settings: RuuviLocalSettings,
+        localSyncState: RuuviLocalSyncState,
         pushNotificationsManager: RuuviCorePN
     ) {
         self.alertService = alertService
         self.alertHandler = alertHandler
         self.settings = settings
+        self.localSyncState = localSyncState
         self.pushNotificationsManager = pushNotificationsManager
 
         refreshPushNotificationStatus()
@@ -459,9 +462,15 @@ class RuuviTagAlertService {
 
             if snapshot.metadata.isCloud {
                 if let macId = snapshot.identifierData.mac {
+                    // The cloud connection alert and its indicators share this date.
+                    self.localSyncState.carryOverCloudConnectionAlertState(from: record, for: macId)
+                    snapshot.updateLatestCloudMeasurementDate(
+                        self.localSyncState.getLatestCloudMeasurementDate(for: macId)
+                    )
                     self.alertHandler.processNetwork(record: record, trigger: false, for: macId)
                 }
             } else {
+                snapshot.updateLatestCloudMeasurementDate(nil)
                 if snapshot.identifierData.luid != nil {
                     self.alertHandler.process(record: record, trigger: false)
                 } else if let macId = snapshot.identifierData.mac {
@@ -1467,7 +1476,20 @@ extension RuuviTagAlertService: RuuviNotifierObserver {
                     self.addToPendingUpdates(snapshotId: snapshot.id)
                 }
             } else {
-                if let measurementType = alertType.toMeasurementType() {
+                if case .cloudConnection = alertType {
+                    // Dashboard snapshots only load this configuration when the alerts are opened;
+                    // a saved alert that is already firing at launch must not wait for that.
+                    snapshot.updateAlertConfig(
+                        for: alertType,
+                        config: RuuviTagCardSnapshotAlertConfig(
+                            alertType: alertType,
+                            isActive: isOn,
+                            isFiring: isFiring,
+                            mutedTill: mutedTill
+                        )
+                    )
+                    self.addToPendingUpdates(snapshotId: snapshot.id)
+                } else if let measurementType = alertType.toMeasurementType() {
                     let newConfig = RuuviTagCardSnapshotAlertConfig(
                         type: measurementType,
                         alertType: alertType,

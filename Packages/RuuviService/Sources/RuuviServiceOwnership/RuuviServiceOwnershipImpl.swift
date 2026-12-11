@@ -188,6 +188,8 @@ public final class RuuviServiceOwnershipImpl: RuuviServiceOwnership {
                 )
                 .on(success: { [weak self] _ in
                     guard let self else { return }
+                    // A sensor claimed again later must wait for its own cloud measurement.
+                    self.localSyncState.setLatestCloudMeasurementDate(nil, for: sensor.macId)
                     let unclaimedSensor = sensor
                         .with(isClaimed: false)
                         .with(canShare: false)
@@ -408,6 +410,7 @@ extension RuuviServiceOwnershipImpl {
         // Clean up sync state data
         if let macId = sensor.macId {
             localSyncState.setSyncDate(nil, for: macId)
+            localSyncState.setLatestCloudMeasurementDate(nil, for: macId)
             localSyncState.setGattSyncDate(nil, for: macId)
             localSyncState.setAutoGattSyncAttemptDate(nil, for: macId)
 

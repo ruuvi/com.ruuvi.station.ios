@@ -157,6 +157,8 @@ targets:
         embed: false
       - target: RuuviCore
         embed: false
+      - target: RuuviLocal
+        embed: false
       - target: RuuviNotifier
         embed: false
       - target: RuuviOntology

@@ -12,6 +12,7 @@ final class SensorDataSourceButton: UIControl {
     private lazy var sourceWidth = sourceImageView.widthAnchor.constraint(equalToConstant: 16)
     private lazy var sourceHeight = sourceImageView.heightAnchor.constraint(equalToConstant: 16)
     private(set) var isStale = false
+    private(set) var showsCloudOfflineWarning = false
     private var previousSource: RuuviTagSensorRecordSource?
 
     override init(frame: CGRect) {
@@ -49,7 +50,11 @@ final class SensorDataSourceButton: UIControl {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(source: RuuviTagSensorRecordSource?, isStale: Bool) {
+    func update(
+        source: RuuviTagSensorRecordSource?, isStale: Bool, showsCloudOfflineWarning: Bool = false
+    ) {
+        // The cloud offline warning is about the gateway, whichever source delivered the latest record.
+        let source = showsCloudOfflineWarning ? .ruuviNetwork : source
         if source != previousSource {
             previousSource = source
             sourceLeading.constant = source == .ruuviNetwork ? 0 : 3
@@ -68,11 +73,18 @@ final class SensorDataSourceButton: UIControl {
             sourceImageView.image = sourceImageView.image?.withRenderingMode(.alwaysTemplate)
             setNeedsLayout()
         }
-        guard self.isStale != isStale else { return }
+        guard self.isStale != isStale || self.showsCloudOfflineWarning != showsCloudOfflineWarning
+        else { return }
         self.isStale = isStale
-        warningImageView.isHidden = !isStale
+        self.showsCloudOfflineWarning = showsCloudOfflineWarning
+        let showsWarning = isStale || showsCloudOfflineWarning
+        warningImageView.isHidden = !showsWarning
+        // Only the outdated measurement warning has a message to show on tap.
         isUserInteractionEnabled = isStale
-        isAccessibilityElement = isStale
-        accessibilityTraits = isStale ? .button : []
+        isAccessibilityElement = showsWarning
+        accessibilityTraits = isStale ? .button : (showsWarning ? .image : [])
+        accessibilityLabel = showsCloudOfflineWarning && !isStale
+            ? RuuviLocalization.alertCloudConnectionTitle
+            : RuuviLocalization.sensorMeasurementsOutdated
     }
 }

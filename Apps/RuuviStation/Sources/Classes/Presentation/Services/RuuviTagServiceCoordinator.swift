@@ -948,6 +948,7 @@ class RuuviTagCoordinatorFactory {
             alertService: r.resolve(RuuviServiceAlert.self)!,
             alertHandler: r.resolve(RuuviNotifier.self)!,
             settings: r.resolve(RuuviLocalSettings.self)!,
+            localSyncState: r.resolve(RuuviLocalSyncState.self)!,
             pushNotificationsManager: pnManager
         )
 
