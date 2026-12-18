@@ -95,8 +95,8 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         // Calculate threshold positions in pixel coordinates - do this once
         let upperPoint = upperInAlert ? CGPoint(x: 0, y: upper).applying(toPixel) : CGPoint.zero
         let lowerPoint = lowerInAlert ? CGPoint(x: 0, y: lower).applying(toPixel) : CGPoint.zero
-        let y_upper_pixel = upperPoint.y
-        let y_lower_pixel = lowerPoint.y
+        let yUpperPixel = upperPoint.y
+        let yLowerPixel = lowerPoint.y
 
         let extendedLeft = viewPortHandler.contentLeft - extraPadding
         let extendedRight = viewPortHandler.contentRight + extraPadding
@@ -110,7 +110,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         for idx in stride(from: drawStartIdx + 1, through: drawEndIdx, by: 1) {
             guard let e1 = dataSet.entryForIndex(idx - 1),
                   let e2 = dataSet.entryForIndex(idx) else { continue }
-            let gap = e2.x - e1.x
+
             if dataSet.showGapBetweenPoints && maxGap > 0 && isHistoryGap(e1, e2, dataSet) {
                 segments.append((currentStartIdx, idx - 1))
                 currentStartIdx = idx
@@ -142,7 +142,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                 // Add upper alert region to clip path
                 if upperInAlert {
                     let aboveClipRect = CGRect(x: extendedLeft, y: viewPortHandler.contentTop,
-                                              width: extendedWidth, height: y_upper_pixel - viewPortHandler.contentTop)
+                        width: extendedWidth, height: yUpperPixel - viewPortHandler.contentTop)
                     if aboveClipRect.height > 0 {
                         alertClipPath.addRect(aboveClipRect)
                     }
@@ -150,8 +150,9 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
 
                 // Add lower alert region to clip path
                 if lowerInAlert {
-                    let belowClipRect = CGRect(x: extendedLeft, y: y_lower_pixel,
-                                              width: extendedWidth, height: viewPortHandler.contentBottom - y_lower_pixel)
+                    let belowClipRect = CGRect(
+                        x: extendedLeft, y: yLowerPixel,
+                        width: extendedWidth, height: viewPortHandler.contentBottom - yLowerPixel)
                     if belowClipRect.height > 0 {
                         alertClipPath.addRect(belowClipRect)
                     }
@@ -176,14 +177,16 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
             context.saveGState()
             let normalClipRect: CGRect
             if upperInAlert && lowerInAlert {
-                normalClipRect = CGRect(x: extendedLeft, y: y_upper_pixel,
-                                       width: extendedWidth, height: y_lower_pixel - y_upper_pixel)
+                normalClipRect = CGRect(
+                    x: extendedLeft, y: yUpperPixel,
+                    width: extendedWidth, height: yLowerPixel - yUpperPixel)
             } else if upperInAlert {
-                normalClipRect = CGRect(x: extendedLeft, y: y_upper_pixel,
-                                       width: extendedWidth, height: viewPortHandler.contentBottom - y_upper_pixel)
+                normalClipRect = CGRect(
+                    x: extendedLeft, y: yUpperPixel,
+                    width: extendedWidth, height: viewPortHandler.contentBottom - yUpperPixel)
             } else if lowerInAlert {
                 normalClipRect = CGRect(x: extendedLeft, y: viewPortHandler.contentTop,
-                                       width: extendedWidth, height: y_lower_pixel - viewPortHandler.contentTop)
+                    width: extendedWidth, height: yLowerPixel - viewPortHandler.contentTop)
             } else {
                 normalClipRect = viewPortHandler.contentRect
             }
@@ -205,42 +208,32 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         if dataSet.entryCount > 1 {
             for (startIdx, endIdx) in segments where startIdx == endIdx {
                 drawLonePoint(
-                    context: context,
-                    dataSet: dataSet,
-                    index: startIdx,
-                    baselineY: baselineY,
-                    upper: upper,
-                    lower: lower,
-                    upperInAlert: upperInAlert,
-                    lowerInAlert: lowerInAlert,
-                    alertColor: alertColor,
-                    normalColor: normalColor,
-                    phaseY: phaseY,
-                    toPixel: toPixel
-                )
+                    context: context, dataSet: dataSet, index: startIdx, baselineY: baselineY,
+                    alerts: .init(
+                        upper: upper, lower: lower, upperInAlert: upperInAlert, lowerInAlert: lowerInAlert,
+                        alertColor: alertColor, normalColor: normalColor),
+                    transform: .init(phaseY: phaseY, toPixel: toPixel))
             }
         }
 
         // Draw threshold lines
-        if dataSet.drawAlertRangeThresholdLine {
-            if upperInAlert || lowerInAlert {
-                context.saveGState()
-                context.setStrokeColor(alertColor.cgColor)
-                context.setLineWidth(1.0)
+        if dataSet.drawAlertRangeThresholdLine && (upperInAlert || lowerInAlert) {
+            context.saveGState()
+            context.setStrokeColor(alertColor.cgColor)
+            context.setLineWidth(1.0)
 
-                if upperInAlert && viewPortHandler.isInBoundsY(y_upper_pixel) {
-                    context.move(to: CGPoint(x: extendedLeft, y: y_upper_pixel))
-                    context.addLine(to: CGPoint(x: extendedRight, y: y_upper_pixel))
-                }
-
-                if lowerInAlert && viewPortHandler.isInBoundsY(y_lower_pixel) {
-                    context.move(to: CGPoint(x: extendedLeft, y: y_lower_pixel))
-                    context.addLine(to: CGPoint(x: extendedRight, y: y_lower_pixel))
-                }
-
-                context.strokePath()
-                context.restoreGState()
+            if upperInAlert && viewPortHandler.isInBoundsY(yUpperPixel) {
+                context.move(to: CGPoint(x: extendedLeft, y: yUpperPixel))
+                context.addLine(to: CGPoint(x: extendedRight, y: yUpperPixel))
             }
+
+            if lowerInAlert && viewPortHandler.isInBoundsY(yLowerPixel) {
+                context.move(to: CGPoint(x: extendedLeft, y: yLowerPixel))
+                context.addLine(to: CGPoint(x: extendedRight, y: yLowerPixel))
+            }
+
+            context.strokePath()
+            context.restoreGState()
         }
 
         // Draw connected line segments
@@ -357,23 +350,27 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         // Draw dashed lines for gaps with proper coloring based on alert ranges
         if dataSet.showGapBetweenPoints && maxGap > 0 {
             drawDashedLinesForGaps(
-                context: context,
-                dataSet: dataSet,
-                drawStartIdx: drawStartIdx,
-                drawEndIdx: drawEndIdx,
-                maxGap: maxGap,
-                upper: upper,
-                lower: lower,
-                upperInAlert: upperInAlert,
-                lowerInAlert: lowerInAlert,
-                alertColor: alertColor,
-                normalColor: normalColor,
-                phaseY: phaseY,
-                toPixel: toPixel,
-                extendedLeft: extendedLeft,
-                extendedRight: extendedRight
-            )
+                context: context, dataSet: dataSet, drawStartIdx: drawStartIdx, drawEndIdx: drawEndIdx,
+                visibleX: (extendedLeft, extendedRight),
+                alerts: .init(
+                    upper: upper, lower: lower, upperInAlert: upperInAlert, lowerInAlert: lowerInAlert,
+                    alertColor: alertColor, normalColor: normalColor),
+                transform: .init(phaseY: phaseY, toPixel: toPixel))
         }
+    }
+
+    private struct LineAlerts {
+        let upper: Double
+        let lower: Double
+        let upperInAlert: Bool
+        let lowerInAlert: Bool
+        let alertColor: NSUIColor
+        let normalColor: NSUIColor
+    }
+
+    private struct PlotTransform {
+        let phaseY: CGFloat
+        let toPixel: CGAffineTransform
     }
 
     // Helper method to draw lone points with proper coloring
@@ -382,41 +379,39 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         dataSet: LineChartDataSetProtocol,
         index: Int,
         baselineY: CGFloat,
-        upper: Double,
-        lower: Double,
-        upperInAlert: Bool,
-        lowerInAlert: Bool,
-        alertColor: NSUIColor,
-        normalColor: NSUIColor,
-        phaseY: CGFloat,
-        toPixel: CGAffineTransform
+        alerts: LineAlerts,
+        transform: PlotTransform
     ) {
         guard let entry = dataSet.entryForIndex(index) else { return }
 
         let baseY = baselineY
-        let pointY = CGFloat(entry.y * phaseY)
+        let pointY = CGFloat(entry.y * transform.phaseY)
         let x = CGFloat(entry.x)
 
         // Convert to pixel coordinates for drawing
-        let basePoint = CGPoint(x: x, y: baseY).applying(toPixel)
-        let dataPoint = CGPoint(x: x, y: pointY).applying(toPixel)
+        let basePoint = CGPoint(x: x, y: baseY).applying(transform.toPixel)
+        let dataPoint = CGPoint(x: x, y: pointY).applying(transform.toPixel)
 
         // Create intersections where the vertical line crosses thresholds
         var intersections: [(point: CGPoint, isEnteringAlert: Bool)] = []
 
         // Check for upper threshold crossing
-        if upperInAlert && ((baseY <= upper && pointY >= upper) || (baseY >= upper && pointY <= upper)) {
-            let upperIntersection = CGPoint(x: x, y: CGFloat(upper)).applying(toPixel)
+        if alerts.upperInAlert && (
+            (baseY <= alerts.upper && pointY >= alerts.upper) || (baseY >= alerts.upper && pointY <= alerts.upper)
+        ) {
+            let upperIntersection = CGPoint(x: x, y: CGFloat(alerts.upper)).applying(transform.toPixel)
             // isEnteringAlert is true when moving from normal to alert zone
-            let entering = baseY <= upper && pointY >= upper
+            let entering = baseY <= alerts.upper && pointY >= alerts.upper
             intersections.append((upperIntersection, entering))
         }
 
         // Check for lower threshold crossing
-        if lowerInAlert && ((baseY <= lower && pointY >= lower) || (baseY >= lower && pointY <= lower)) {
-            let lowerIntersection = CGPoint(x: x, y: CGFloat(lower)).applying(toPixel)
+        if alerts.lowerInAlert && (
+            (baseY <= alerts.lower && pointY >= alerts.lower) || (baseY >= alerts.lower && pointY <= alerts.lower)
+        ) {
+            let lowerIntersection = CGPoint(x: x, y: CGFloat(alerts.lower)).applying(transform.toPixel)
             // isEnteringAlert is true when moving from normal to alert zone
-            let entering = baseY >= lower && pointY <= lower
+            let entering = baseY >= alerts.lower && pointY <= alerts.lower
             intersections.append((lowerIntersection, entering))
         }
 
@@ -430,11 +425,12 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         }
 
         // Determine if starting point is in alert zone
-        let isBaseInAlert = (upperInAlert && baseY > upper) || (lowerInAlert && baseY < lower)
+        let isBaseInAlert =
+            (alerts.upperInAlert && baseY > alerts.upper) || (alerts.lowerInAlert && baseY < alerts.lower)
 
         if intersections.isEmpty {
             // No threshold crossings - draw single line
-            let color = isBaseInAlert ? alertColor : normalColor
+            let color = isBaseInAlert ? alerts.alertColor : alerts.normalColor
             drawLine(context: context, start: basePoint, stop: dataPoint,
                     fillColor: color, fillAlpha: 1.0, lineWidth: dataSet.lineWidth)
         } else {
@@ -444,7 +440,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
 
             for (intersection, entering) in intersections {
                 // Draw segment to this intersection
-                let color = isInAlert ? alertColor : normalColor
+                let color = isInAlert ? alerts.alertColor : alerts.normalColor
                 drawLine(context: context, start: prevPoint, stop: intersection,
                         fillColor: color, fillAlpha: 1.0, lineWidth: dataSet.lineWidth)
 
@@ -454,16 +450,17 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
             }
 
             // Draw final segment from last intersection to data point
-            let finalColor = isInAlert ? alertColor : normalColor
+            let finalColor = isInAlert ? alerts.alertColor : alerts.normalColor
             drawLine(context: context, start: prevPoint, stop: dataPoint,
                     fillColor: finalColor, fillAlpha: 1.0, lineWidth: dataSet.lineWidth)
         }
 
         // Draw circle at the data point with proper color
-        let pointColor = (upperInAlert && entry.y > upper) || (lowerInAlert && entry.y < lower) ?
-                        alertColor : normalColor
+        let pointColor =
+            (alerts.upperInAlert && entry.y > alerts.upper) || (alerts.lowerInAlert && entry.y < alerts.lower)
+            ? alerts.alertColor : alerts.normalColor
         drawCircleAtPoint(context: context, center: dataPoint, radius: dataSet.circleRadius,
-                         fillColor: pointColor, drawHole: dataSet.isDrawCircleHoleEnabled)
+            fillColor: pointColor)
     }
 
     // Helper method for drawing dashed lines with proper color transitions
@@ -472,17 +469,9 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         dataSet: LineChartDataSetProtocol,
         drawStartIdx: Int,
         drawEndIdx: Int,
-        maxGap: Double,
-        upper: Double,
-        lower: Double,
-        upperInAlert: Bool,
-        lowerInAlert: Bool,
-        alertColor: NSUIColor,
-        normalColor: NSUIColor,
-        phaseY: CGFloat,
-        toPixel: CGAffineTransform,
-        extendedLeft: CGFloat,
-        extendedRight: CGFloat
+        visibleX: (left: CGFloat, right: CGFloat),
+        alerts: LineAlerts,
+        transform: PlotTransform
     ) {
         // Epsilon value for floating point comparisons
         let epsilon: Double = 1e-10
@@ -494,13 +483,13 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
             // Only process gaps larger than maxGap
             if !isHistoryGap(e1, e2, dataSet) { continue }
 
-            let p1 = CGPoint(x: CGFloat(e1.x), y: CGFloat(e1.y * phaseY)).applying(toPixel)
-            let p2 = CGPoint(x: CGFloat(e2.x), y: CGFloat(e2.y * phaseY)).applying(toPixel)
+            let p1 = CGPoint(x: CGFloat(e1.x), y: CGFloat(e1.y * transform.phaseY)).applying(transform.toPixel)
+            let p2 = CGPoint(x: CGFloat(e2.x), y: CGFloat(e2.y * transform.phaseY)).applying(transform.toPixel)
 
             // Skip points outside visible area for performance
             let minX = min(p1.x, p2.x)
             let maxX = max(p1.x, p2.x)
-            if maxX < extendedLeft || minX > extendedRight { continue }
+            if maxX < visibleX.left || minX > visibleX.right { continue }
 
             let y1 = e1.y
             let y2 = e2.y
@@ -509,36 +498,36 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
             var intersections: [(Double, Bool)] = [] // (t parameter, isEnteringNormalZone)
 
             // Add crossing with upper threshold if it exists
-            if upperInAlert && abs(y2 - y1) > epsilon {
-                let t = (upper - y1) / (y2 - y1)
+            if alerts.upperInAlert && abs(y2 - y1) > epsilon {
+                let t = (alerts.upper - y1) / (y2 - y1)
                 // Use epsilon to handle floating point precision
                 if t >= 0-epsilon && t <= 1+epsilon {
                     // Clamp t to valid range
                     let tClamped = max(0, min(1, t))
                     // isEntering: true means entering normal zone from alert zone
-                    let isEnteringNormal = y1 > upper && y2 <= upper
+                    let isEnteringNormal = y1 > alerts.upper && y2 <= alerts.upper
                     intersections.append((tClamped, isEnteringNormal))
                 }
             }
 
             // Add crossing with lower threshold if it exists
-            if lowerInAlert && abs(y2 - y1) > epsilon {
-                let t = (lower - y1) / (y2 - y1)
+            if alerts.lowerInAlert && abs(y2 - y1) > epsilon {
+                let t = (alerts.lower - y1) / (y2 - y1)
                 if t >= 0-epsilon && t <= 1+epsilon {
                     // Clamp t to valid range
                     let tClamped = max(0, min(1, t))
                     // isEntering: true means entering normal zone from alert zone
-                    let isEnteringNormal = y1 < lower && y2 >= lower
+                    let isEnteringNormal = y1 < alerts.lower && y2 >= alerts.lower
                     intersections.append((tClamped, isEnteringNormal))
                 }
             }
 
             // Determine alert status of first point
-            let isPoint1Alert = (upperInAlert && y1 > upper) || (lowerInAlert && y1 < lower)
+            let isPoint1Alert = (alerts.upperInAlert && y1 > alerts.upper) || (alerts.lowerInAlert && y1 < alerts.lower)
 
             if intersections.isEmpty {
                 // No threshold crossings
-                let color = isPoint1Alert ? alertColor : normalColor
+                let color = isPoint1Alert ? alerts.alertColor : alerts.normalColor
                 drawDashedLine(context: context, from: p1, to: p2, color: color, lineWidth: dataSet.lineWidth)
             } else {
                 // Sort intersections by t parameter (distance along line)
@@ -551,9 +540,10 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                 for (t, isEnteringNormalZone) in sortedIntersections {
                     let xI = e1.x + t * (e2.x - e1.x)
                     let yI = y1 + t * (y2 - y1)
-                    let intersectionPoint = CGPoint(x: CGFloat(xI), y: CGFloat(yI * phaseY)).applying(toPixel)
+                    let intersectionPoint = CGPoint(x: CGFloat(xI), y: CGFloat(yI * transform.phaseY)).applying(
+                        transform.toPixel)
 
-                    let segmentColor = isInAlert ? alertColor : normalColor
+                    let segmentColor = isInAlert ? alerts.alertColor : alerts.normalColor
                     drawDashedLine(context: context, from: prevPoint, to: intersectionPoint,
                                   color: segmentColor, lineWidth: dataSet.lineWidth)
 
@@ -563,7 +553,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                 }
 
                 // Draw final segment
-                let finalColor = isInAlert ? alertColor : normalColor
+                let finalColor = isInAlert ? alerts.alertColor : alerts.normalColor
                 drawDashedLine(context: context, from: prevPoint, to: p2,
                               color: finalColor, lineWidth: dataSet.lineWidth)
             }
@@ -612,7 +602,6 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                           by: 1) {
             guard let cur = dataSet.entryForIndex(idx) else { continue }
 
-            let gap = cur.x - prevEntry.x
             if dataSet.showGapBetweenPoints && maxGap > 0, isHistoryGap(prevEntry, cur, dataSet) {
                 // dashed hint
                 context.saveGState()
@@ -680,7 +669,6 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                 let e2 = dataSet.entryForIndex(index)
             else { continue }
 
-            let gap = e2.x - e1.x
             let breakInData = (dataSet.showGapBetweenPoints && maximumGap > 0.0 && isHistoryGap(e1, e2, dataSet))
 
             if breakInData || (index - currentStartIndex >= indexInterval) || (index == endIndex) {
@@ -732,8 +720,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
                         context: context,
                         center: p2,
                         radius: dataSet.gapCircleRadius,
-                        fillColor: dataSet.color(atIndex: 0),
-                        drawHole: dataSet.isDrawCircleHoleEnabled
+                        fillColor: dataSet.color(atIndex: 0)
                     )
 
                 } else {
@@ -787,9 +774,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         context: CGContext,
         center: CGPoint,
         radius: CGFloat,
-        fillColor: NSUIColor,
-
-        drawHole: Bool
+        fillColor: NSUIColor
     ) {
         context.saveGState()
         defer { context.restoreGState() }

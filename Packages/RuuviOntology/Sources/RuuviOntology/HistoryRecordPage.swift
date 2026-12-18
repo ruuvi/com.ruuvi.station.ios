@@ -26,3 +26,9 @@ public protocol HistoryPruningAuthorization {
 public protocol HistoryRecordReader {
     func historyPage(_ id: String, from: Date, to: Date, before: HistoryRecordCursor?, limit: Int) async throws -> HistoryRecordPage
 }
+
+/// Cancellation is checked between bounded database transactions. Returning means
+/// the active batch has stopped, so an Operation can safely report completion.
+public protocol HistoryRecordPruner {
+    func pruneHistory(_ id: String, before: Date, cancelled: @escaping () -> Bool) async throws
+}

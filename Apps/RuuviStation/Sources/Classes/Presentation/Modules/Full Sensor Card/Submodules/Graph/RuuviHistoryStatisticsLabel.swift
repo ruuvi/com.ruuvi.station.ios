@@ -21,7 +21,7 @@ final class RuuviHistoryStatisticsLabel: UILabel {
         let waitingForFirstValues = previous == nil && phase != .ready
         accessibilityLabel = waitingForFirstValues ? nil : text
         isAccessibilityElement = !waitingForFirstValues
-        alpha = waitingForFirstValues ? 0 : (phase == .ready ? 1 : 0.65)
+        if waitingForFirstValues { alpha = 0 } else { alpha = phase == .ready ? 1 : 0.65 }
         numberOfLines = 1
         adjustsFontSizeToFitWidth = true
         minimumScaleFactor = 0.6

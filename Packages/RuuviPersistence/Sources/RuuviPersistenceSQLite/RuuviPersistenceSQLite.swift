@@ -7,7 +7,8 @@ import RuuviContext
 import RuuviOntology
 
 // swiftlint:disable type_body_length
-public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService, HistoryPruningAuthorization {
+public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService,
+    HistoryPruningAuthorization, HistoryRecordPruner {
     public typealias Entity = RuuviTagSQLite
     typealias Record = RuuviTagDataSQLite
     typealias RecordLatest = RuuviTagLatestDataSQLite
@@ -198,45 +199,60 @@ public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService, HistoryP
             readQueue.async { [self] in
                 do {
                     let page = try database.dbPool.read { db -> HistoryRecordPage in
-                        // Only identifiers are needed. Older sensor rows can have
-                        // nullable UI metadata, which must not crash history export.
-                        let sensor = try Row.fetchOne(db,
-                            sql: "SELECT mac, luid FROM ruuvi_tag_sensors WHERE mac = ? OR luid = ? LIMIT 1",
-                            arguments: [id, id])
-                        guard let sensor else { throw RuuviPersistenceError.failedToFindRuuviTag }
-                        let mac: String = sensor["mac"] ?? id
-                        let luid: String = sensor["luid"] ?? id
-                        let upper = min(to, before?.date ?? to)
-                        let rowID = before?.rowID ?? Int64.max
-                        // Bound each indexed identity lookup before deduplicating. Filtering
-                        // MAC duplicates in the LUID scan would revisit all older rows per page.
-                        let sql = """
-                        WITH mac_page AS (
-                            SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
-                            WHERE mac = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
-                            ORDER BY date DESC, history_row_id DESC LIMIT ?
-                        ), luid_page AS (
-                            SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
-                            WHERE luid = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
-                            ORDER BY date DESC, history_row_id DESC LIMIT ?
-                        )
-                        SELECT * FROM mac_page UNION SELECT * FROM luid_page
-                        ORDER BY date DESC, history_row_id DESC LIMIT ?
-                        """
-                        let bound = min(1500, max(1, limit))
-                        let rows = try Row.fetchAll(db, sql: sql, arguments: [mac, from, upper, upper, rowID, bound,
-                            luid, from, upper, upper, rowID, bound, bound,
-                        ])
-                        let records = try rows.map { try Record(row: $0).any }
-                        let next = rows.count == bound ? rows.last.map {
-                            HistoryRecordCursor(date: $0["date"], rowID: $0["history_row_id"])
-                        } : nil
-                        return HistoryRecordPage(records: records, next: next)
+                        try Self.readHistoryPage(db, id: id, window: (from, to), before: before, limit: limit)
                     }
                     continuation.resume(returning: page)
                 } catch { continuation.resume(throwing: error) }
             }
         }
+    }
+
+    private static func readHistoryPage(
+        _ db: Database, id: String, window: (from: Date, to: Date),
+        before: HistoryRecordCursor?, limit: Int
+    ) throws -> HistoryRecordPage {
+        let from = window.from
+        let to = window.to
+        // Only identifiers are needed. Older sensor rows can have
+        // nullable UI metadata, which must not crash history export.
+        let sensor = try Row.fetchOne(
+            db,
+            sql: "SELECT mac, luid FROM ruuvi_tag_sensors WHERE mac = ? OR luid = ? LIMIT 1",
+            arguments: [id, id])
+        guard let sensor else { throw RuuviPersistenceError.failedToFindRuuviTag }
+        let mac: String = sensor["mac"] ?? id
+        let luid: String = sensor["luid"] ?? id
+        let upper = min(to, before?.date ?? to)
+        let rowID = before?.rowID ?? Int64.max
+        // Bound each indexed identity lookup before deduplicating. Filtering
+        // MAC duplicates in the LUID scan would revisit all older rows per page.
+        let sql = """
+            WITH mac_page AS (
+                SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
+                WHERE mac = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
+                ORDER BY date DESC, history_row_id DESC LIMIT ?
+            ), luid_page AS (
+                SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
+                WHERE luid = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
+                ORDER BY date DESC, history_row_id DESC LIMIT ?
+            )
+            SELECT * FROM mac_page UNION SELECT * FROM luid_page
+            ORDER BY date DESC, history_row_id DESC LIMIT ?
+            """
+        let bound = min(1500, max(1, limit))
+        let rows = try Row.fetchAll(
+            db, sql: sql,
+            arguments: [
+                mac, from, upper, upper, rowID, bound,
+                luid, from, upper, upper, rowID, bound, bound,
+            ])
+        let records = try rows.map { try Record(row: $0).any }
+        let next =
+            rows.count == bound
+            ? rows.last.map {
+                HistoryRecordCursor(date: $0["date"], rowID: $0["history_row_id"])
+            } : nil
+        return HistoryRecordPage(records: records, next: next)
     }
 
     public func readAll(_ ruuviTagId: String) -> Future<[RuuviTagSensorRecord], RuuviPersistenceError> {
@@ -616,35 +632,62 @@ public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService, HistoryP
         let promise = Promise<Bool, RuuviPersistenceError>()
         writeQueue.async { [self] in
             do {
-                var total = 0
-                while true {
-                    // Match the full sensor identity. A MAC suffix must never delete another sensor's data.
-                    let deleted = try database.dbPool.write { db -> Int in
-                        guard let sensor = try Row.fetchOne(db,
-                            sql: "SELECT mac, luid, isCloudSensor, maxHistoryDays FROM ruuvi_tag_sensors WHERE mac = ? OR luid = ? LIMIT 1",
-                            arguments: [ruuviTagId, ruuviTagId]) else { return 0 }
-                        let mac: String? = sensor["mac"]
-                        let luid: String? = sensor["luid"]
-                        let isCloud: Bool = sensor["isCloudSensor"] ?? false
-                        let days: Int? = sensor["maxHistoryDays"]
-                        // An upgrade while the operation was queued must protect the newly allowed rows.
-                        guard let allowed = SensorHistoryRetention.cutoff(isCloud: isCloud, maxHistoryDays: days) else { return 0 }
-                        let cutoff = min(date, allowed)
-                        try db.execute(sql: """
-                            DELETE FROM ruuvi_tag_sensor_records WHERE rowid IN (
-                                SELECT rowid FROM ruuvi_tag_sensor_records
-                                WHERE (mac = ? OR luid = ?) AND date < ? LIMIT 5000
-                            )
-                            """, arguments: [mac, luid, cutoff])
-                        return db.changesCount
-                    }
-                    total += deleted
-                    if deleted < 5000 { break }
-                }
+                let total = try pruneRecords(ruuviTagId, before: date, cancelled: { false })
                 promise.succeed(value: total > 0)
             } catch { promise.fail(error: .grdb(error)) }
         }
         return promise.future
+    }
+
+    public func pruneHistory(_ id: String, before: Date, cancelled: @escaping () -> Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            writeQueue.async { [self] in
+                do {
+                    _ = try pruneRecords(id, before: before, cancelled: cancelled)
+                    continuation.resume()
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func pruneRecords(_ ruuviTagId: String, before date: Date, cancelled: () -> Bool) throws -> Int {
+        var total = 0
+        while true {
+            guard !cancelled() else { throw CancellationError() }
+            // Match the full sensor identity. A MAC suffix must never delete another sensor's data.
+            let deleted = try database.dbPool.write { db -> Int in
+                guard !cancelled() else { throw CancellationError() }
+                guard
+                    let sensor = try Row.fetchOne(
+                        db,
+                        sql: """
+                            SELECT mac, luid, isCloudSensor, maxHistoryDays FROM ruuvi_tag_sensors
+                            WHERE mac = ? OR luid = ? LIMIT 1
+                            """,
+                        arguments: [ruuviTagId, ruuviTagId])
+                else { return 0 }
+                let mac: String? = sensor["mac"]
+                let luid: String? = sensor["luid"]
+                let isCloud: Bool = sensor["isCloudSensor"] ?? false
+                let days: Int? = sensor["maxHistoryDays"]
+                // An upgrade while the operation was queued must protect the newly allowed rows.
+                guard let allowed = SensorHistoryRetention.cutoff(isCloud: isCloud, maxHistoryDays: days) else {
+                    return 0
+                }
+                let cutoff = min(date, allowed)
+                try db.execute(
+                    sql: """
+                        DELETE FROM ruuvi_tag_sensor_records WHERE rowid IN (
+                            SELECT rowid FROM ruuvi_tag_sensor_records
+                            WHERE (mac = ? OR luid = ?) AND date < ? LIMIT 5000
+                        )
+                        """, arguments: [mac, luid, cutoff])
+                return db.changesCount
+            }
+            total += deleted
+            if deleted < 5000 { break }
+        }
+        return total
     }
 
     public func getStoredTagsCount() -> Future<Int, RuuviPersistenceError> {

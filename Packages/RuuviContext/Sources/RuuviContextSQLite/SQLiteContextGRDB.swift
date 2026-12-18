@@ -65,8 +65,8 @@ extension SQLiteGRDBDatabase {
         do {
             try migrate(dbPool: dbPool)
         } catch {
-            // A failed migration (including disk-full index creation) must not
-            // erase the user's measurements. Leave the database intact for recovery.
+            // A required schema failure must not erase the user's measurements.
+            // Optional history indexes are handled separately below.
             preconditionFailure("Database migration failed; existing measurements have been preserved.")
         }
     }
@@ -386,10 +386,27 @@ extension SQLiteGRDBDatabase {
             try RuuviUserSettingSQLite.createTable(in: db)
         }
 
-        migrator.registerMigration("Add bounded history read indexes") { db in
-            try Self.installHistoryReadIndexes(in: db)
-        }
+        try Self.migrateRequiredSchemaAndHistoryIndexes(dbPool, required: migrator)
+    }
 
-        try migrator.migrate(dbPool)
+    /// Indexes improve read performance but are not required to read existing data.
+    /// A failed index transaction is rolled back and retried on the next launch.
+    @discardableResult
+    static func migrateRequiredSchemaAndHistoryIndexes(
+        _ pool: DatabasePool, required: GRDB.DatabaseMigrator,
+        install: @escaping (Database) throws -> Void = installHistoryReadIndexes
+    ) throws -> Bool {
+        // Required schema failures still propagate. The separate migrator also
+        // accepts databases on which the optional migration already succeeded.
+        try required.migrate(pool)
+        var withIndexes = required
+        withIndexes.registerMigration("Add bounded history read indexes", migrate: install)
+        do {
+            try withIndexes.migrate(pool)
+            return true
+        } catch {
+            NSLog("Optional history indexes unavailable; retrying on next launch.")
+            return false
+        }
     }
 }

@@ -395,7 +395,9 @@ extension CloudGraphIntegrationTests {
             let rows = times.filter { request.since <= $0 && $0 <= request.until }.sorted(by: >).prefix(2)
                 .map { CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: -60) }
             return CloudHistoryPage(sensor: request.sensor, measurements: rows)
-        }, scope: { "synthetic-graph-test" }, cache: CloudHistoryPageCache(directory: root), changed: { viewport, preserving in
+            }, scope: { "synthetic-graph-test" }, cache: CloudHistoryPageCache(directory: root),
+            callbacks: .init(
+                changed: { viewport, preserving in
             let models = variants.compactMap {
                 CloudGraphAdapter.model(viewport: viewport, variant: $0, settings: settings, includeEmpty: true)
             }
@@ -419,7 +421,8 @@ extension CloudGraphIntegrationTests {
             }
             if !isLoading && viewport.detail != nil && !didZoom { didZoom = true; zoomed.fulfill() }
             displays += 1
-        }, progress: { isLoading = $0 != nil }, failed: { error, _ in XCTFail("Synthetic pagination failed: \(error)") }, isVisible: { true })
+                }, progress: { isLoading = $0 != nil },
+                failed: { error, _ in XCTFail("Synthetic pagination failed: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         output.paginatedLoader = loader
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1096 * 24, metrics: [.temperature, .humidity, .pressure],
@@ -629,7 +632,16 @@ extension CloudGraphIntegrationTests {
         sampler.addPage([(150, [.temperature: 20])])
         series = sampler.series; series.loadedRanges = [100...200]
         try render(CloudGraphViewport(overview: series), empty: false)
-        await Task.yield()
+        // Statistics arrive through the chart's deferred main-queue callback.
+        // Task.yield() alone does not guarantee that UIKit has delivered it.
+        for _ in 0..<100 {
+            if statistics.alpha == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let renderedCharts: [CardsGraphInternalView] = Self.descendants(controller.view)
+        let renderedChart = try XCTUnwrap(renderedCharts.first)
+        XCTAssertEqual(renderedChart.lowestVisibleX, 100, accuracy: 0.001)
+        XCTAssertEqual(renderedChart.highestVisibleX, 200, accuracy: 0.001)
         XCTAssertEqual(statistics.alpha, 1, "Completed real readings restore the statistics")
         XCTAssertTrue(statistics.isAccessibilityElement)
     }
@@ -641,11 +653,15 @@ extension CloudGraphIntegrationTests {
 
     func testHorizontalZoomAllowsVerticalScrollingThroughCharts() throws {
         let chart = CardsGraphInternalView(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
+        let parent = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        parent.contentSize = CGSize(width: 400, height: 1200)
+        parent.addSubview(chart)
         chart.data = LineChartData(dataSet: LineChartDataSet(entries: [ChartDataEntry(x: 0, y: 10), ChartDataEntry(x: 1000, y: 20)]))
         chart.notifyDataSetChanged(); chart.layoutIfNeeded()
         chart.zoom(scaleX: 8, scaleY: 1, x: 0, y: 0)
         let pan = CoalescedGraphPan()
         pan.testTouches = 1; pan.testVelocity = CGPoint(x: 10, y: -300)
+        chart.addGestureRecognizer(pan)
         XCTAssertFalse(chart.gestureRecognizerShouldBegin(pan), "X-only zoom must leave vertical drags to the outer scroll view")
         XCTAssertEqual(chart.viewPortHandler.scaleX, 8, accuracy: 0.01)
     }
@@ -706,13 +722,15 @@ extension CloudGraphIntegrationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         var downloadUpdates = 0
-        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "ten-day-zoom" },
-            cache: CloudHistoryPageCache(directory: root), changed: { viewport, preserving in
+        let loader = PaginatedCloudGraphLoader(
+            load: { await source.load($0) }, scope: { "ten-day-zoom" }, cache: CloudHistoryPageCache(directory: root),
+            callbacks: .init(
+                changed: { viewport, preserving in
                 let models = variants.compactMap { CloudGraphAdapter.model(viewport: viewport, variant: $0, settings: settings) }
                 controller.setChartViewData(from: models, settings: settings, preservingViewport: preserving)
                 controller.view.layoutIfNeeded()
-            }, progress: { if $0 != nil { downloadUpdates += 1 } },
-            failed: { _, _ in XCTFail("Synthetic history failed") }, isVisible: { true }, clock: { now })
+                }, progress: { if $0 != nil { downloadUpdates += 1 } },
+                failed: { _, _ in XCTFail("Synthetic history failed") }, isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         output.paginatedLoader = loader
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: days * 24, metrics: [.temperature, .humidity, .pressure],

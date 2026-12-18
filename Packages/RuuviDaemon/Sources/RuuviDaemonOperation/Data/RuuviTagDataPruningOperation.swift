@@ -1,44 +1,96 @@
 import Foundation
 import RuuviCloud
 import RuuviOntology
-import RuuviPool
 import RuuviStorage
 
 class RuuviTagDataPruningOperation: AsyncOperation {
-    private let id: String
-    private let ruuviPool: RuuviPool
-    private let storage: RuuviStorage
+    typealias Work = (@escaping () -> Bool) async throws -> Void
+    private let work: Work
+    private let taskLock = NSLock()
+    private var pruningTask: Task<Void, Never>?
 
-    init(id: String, ruuviPool: RuuviPool, storage: RuuviStorage) {
-        self.id = id
-        self.ruuviPool = ruuviPool
-        self.storage = storage
+    init(work: @escaping Work) { self.work = work }
+
+    convenience init(id: String, storage: RuuviStorage) {
+        self.init { cancelled in
+            try await Self.prune(id: id, storage: storage, cancelled: cancelled)
+        }
     }
 
     override func main() {
+        taskLock.lock()
+        defer { taskLock.unlock() }
         guard !isCancelled else { state = .finished; return }
-        // Resolve the current sensor/owner plan when the queued operation actually runs.
-        storage.readOne(id).on(success: { [self] sensor in
-            guard !isCancelled, let cutoff = SensorHistoryRetention.cutoff(
-                isCloud: sensor.isCloud, maxHistoryDays: sensor.maxHistoryDays
-            ) else { state = .finished; return }
-            if #available(iOS 15.0, macOS 12.0, *) {
-                Task {
-                    try? await CloudHistoryPageCache.shared.prune(
-                        sensor: id, before: Int64(cutoff.timeIntervalSince1970)
-                    ) { [self] mutation in
-                        guard !isCancelled,
-                              let authorizer = storage as? HistoryPruningAuthorization else { return false }
-                        return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
-                    }
-                    deleteRecords(before: cutoff)
-                }
-            } else { deleteRecords(before: cutoff) }
-        }, failure: { [self] _ in state = .finished })
+        pruningTask = Task { await run() }
     }
 
-    private func deleteRecords(before cutoff: Date) {
-        guard !isCancelled else { state = .finished; return }
-        ruuviPool.deleteAllRecords(id, before: cutoff).on(completion: { [self] in state = .finished })
+    override func cancel() {
+        super.cancel()
+        taskLock.lock()
+        pruningTask?.cancel()
+        taskLock.unlock()
+    }
+
+    private func run() async {
+        defer { finish() }
+        do {
+            try Task.checkCancellation()
+            try await work { [self] in isCancelled }
+        } catch {
+            // Cleanup is best effort; cancelled or failed batches retry next run.
+        }
+    }
+
+    private func finish() {
+        taskLock.lock()
+        pruningTask = nil
+        taskLock.unlock()
+        state = .finished
+    }
+
+    private static func prune(id: String, storage: RuuviStorage, cancelled: @escaping () -> Bool) async throws {
+        // Resolve the plan when this operation actually runs, not when queued.
+        let sensor: AnyRuuviTagSensor = try await withCheckedThrowingContinuation { continuation in
+            storage.readOne(id).on(
+                success: { continuation.resume(returning: $0) },
+                failure: { continuation.resume(throwing: $0) })
+        }
+        try Task.checkCancellation()
+        guard
+            let cutoff = SensorHistoryRetention.cutoff(
+                isCloud: sensor.isCloud, maxHistoryDays: sensor.maxHistoryDays
+            )
+        else { return }
+        if #available(iOS 15.0, macOS 12.0, *) {
+            try await CloudHistoryPageCache.shared.prune(sensor: id, before: Int64(cutoff.timeIntervalSince1970)) {
+                mutation in
+                guard !cancelled(), let authorizer = storage as? HistoryPruningAuthorization else { return false }
+                return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
+            }
+        }
+        try Task.checkCancellation()
+        try await (storage as? HistoryRecordPruner)?.pruneHistory(id, before: cutoff, cancelled: cancelled)
+    }
+}
+
+/// Queued operations may cancel before the active operation has stopped.
+final class PruningCompletion {
+    private let lock = NSLock()
+    private var remaining: Int
+    private var succeeded = true
+    private let completion: (Bool) -> Void
+
+    init(count: Int, completion: @escaping (Bool) -> Void) {
+        remaining = count
+        self.completion = completion
+    }
+
+    func finished(cancelled: Bool) {
+        lock.lock()
+        succeeded = succeeded && !cancelled
+        remaining -= 1
+        let result = remaining == 0 ? succeeded : nil
+        lock.unlock()
+        if let result { completion(result) }
     }
 }

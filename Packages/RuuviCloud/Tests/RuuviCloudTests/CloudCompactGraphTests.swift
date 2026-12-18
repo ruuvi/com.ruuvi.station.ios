@@ -91,6 +91,16 @@ final class CloudCompactGraphTests: XCTestCase {
         XCTAssertThrowsError(try decode(object), "Do not silently choose one of two conflicting shapes")
     }
 
+    func testNegativeObservationCountInPointShapeIsRejected() throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(pointJSON.utf8)) as? [String: Any])
+        var points = try XCTUnwrap(object["points"] as? [[String: Any]])
+        var metrics = try XCTUnwrap(points[0]["metrics"] as? [String: [String: Any]])
+        metrics["temperature"]?["count"] = -1
+        points[0]["metrics"] = metrics
+        object["points"] = points
+        XCTAssertThrowsError(try decode(object))
+    }
+
     func testOversizeRowsAndMetricSetsAreRejected() throws {
         var object = try fixture()
         object["timestamps"] = Array(0...1500)

@@ -532,8 +532,15 @@ extension CardsGraphInternalView {
         guard min.isFinite, max.isFinite else {
             return
         }
+        let maximum = max > min ? max : min + 1
+        let changed = xAxis.axisMinimum != min || xAxis.axisMaximum != maximum
         xAxis.axisMinimum = min
-        xAxis.axisMaximum = max > min ? max : min + 1
+        xAxis.axisMaximum = maximum
+        guard changed else { return }
+        // Updating AxisBase alone leaves DGCharts' coordinate transform on the
+        // previous data extent (for example a lone point's two-second range).
+        // Rebuild it before visible-range statistics or gestures read it.
+        notifyDataSetChanged()
     }
 
     private func resolveDataTimelineRange() -> ClosedRange<Double>? {

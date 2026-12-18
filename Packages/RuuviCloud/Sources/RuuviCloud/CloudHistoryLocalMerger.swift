@@ -28,7 +28,8 @@ public enum CloudHistoryLocalMerger {
     public static func mergeValues<Value>(cloud: [Value], range: ClosedRange<Int64>, timestamp: (Value) -> Int64,
         local: (ClosedRange<Int64>, String?) async throws -> ValuePage<Value>, consume: ([Value]) throws -> Void) async throws {
         let cloud = cloud.sorted { timestamp($0) > timestamp($1) }
-        var cloudIndex = 0, localIndex = 0
+        var cloudIndex = 0
+        var localIndex = 0
         var page = try await local(range, nil)
         var cursor: String?
         var previousLocal = range.upperBound

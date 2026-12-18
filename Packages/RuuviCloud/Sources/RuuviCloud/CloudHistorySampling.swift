@@ -82,7 +82,9 @@ public struct CloudHistorySampler: Sendable {
             guard let first = ordered.first?.first, let last = ordered.last?.last else { return nil }
             var ends = gapEnds
             var edges = gapEdges
-            var area = 0.0, minimum = Double.infinity, maximum = -Double.infinity
+            var area = 0.0
+            var minimum = Double.infinity
+            var maximum = -Double.infinity
             var count = 0
             var previous: Point?
             for piece in ordered {
@@ -202,7 +204,8 @@ public extension CloudGraphSeries {
         result.history = history
         var coverage = CloudHistoryRanges()
         for range in (previous.loadedRanges ?? []) + (loadedRanges ?? []) {
-            let lower = max(since, range.lowerBound), upper = min(until, range.upperBound)
+            let lower = max(since, range.lowerBound)
+            let upper = min(until, range.upperBound)
             if lower <= upper { coverage.insert(lower...upper) }
         }
         result.loadedRanges = coverage.ranges

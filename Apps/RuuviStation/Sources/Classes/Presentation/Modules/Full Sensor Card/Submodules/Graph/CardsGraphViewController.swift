@@ -1611,7 +1611,8 @@ extension CardsGraphViewController {
 
     private func calculateMinMaxForChart(for view: CardsGraphView) {
         if let variant = variant(for: view), let (sensor, summarize) = historyStatistics[variant] {
-            let lower = view.underlyingView.lowestVisibleX, upper = view.underlyingView.highestVisibleX
+            let lower = view.underlyingView.lowestVisibleX
+            let upper = view.underlyingView.highestVisibleX
             guard lower.isFinite, upper.isFinite, lower <= upper else { return }
             view.setHistoryChartStat(summarize(lower...upper), sensor: sensor,
                                      type: variant.type, measurementService: measurementService)

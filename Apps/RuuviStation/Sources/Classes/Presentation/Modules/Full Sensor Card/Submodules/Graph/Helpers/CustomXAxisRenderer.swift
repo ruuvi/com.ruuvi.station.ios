@@ -108,7 +108,7 @@ public final class CustomXAxisRenderer: XAxisRenderer {
             .filter { $0 >= min && $0 <= max }.sorted()
     }
 
-    override public func drawLabel(
+    override public func drawLabel(  // NOSONAR: DGCharts requires this exact eight-parameter override.
         context: CGContext,
         formattedLabel: String,
         x: CGFloat,

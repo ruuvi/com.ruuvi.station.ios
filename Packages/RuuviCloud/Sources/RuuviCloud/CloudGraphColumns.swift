@@ -24,13 +24,8 @@ extension CloudGraphSeries {
         }
         guard points.count <= CloudGraphQuery.pointLimit,
               zip(points, points.dropFirst()).allSatisfy({ $0.timestamp < $1.timestamp }),
-              points.allSatisfy({ point in
-                  point.metrics.count <= CloudGraphMetricName.allCases.count && point.metrics.values.allSatisfy {
-                      $0.count >= 0 && [$0.mean, $0.min, $0.max, $0.last].compactMap { $0 }.allSatisfy(\.isFinite)
-                          && ($0.count != 0 || [$0.mean, $0.min, $0.max, $0.last].allSatisfy { $0 == nil })
-                          && ($0.min == nil || $0.max == nil || $0.min! <= $0.max!)
-                  }
-              }) else {
+            points.allSatisfy(Self.validPoint)
+        else {
             throw DecodingError.dataCorruptedError(
                 forKey: .points, in: values, debugDescription: "Graph exceeds the point limit."
             )
@@ -46,6 +41,19 @@ extension CloudGraphSeries {
             offsetPressure: try values.decode(Double.self, forKey: .offsetPressure),
             points: points
         )
+    }
+
+    private static func validPoint(_ point: CloudGraphPoint) -> Bool {
+        point.metrics.count <= CloudGraphMetricName.allCases.count && point.metrics.values.allSatisfy(validMetric)
+    }
+
+    private static func validMetric(_ metric: CloudGraphMetric) -> Bool {
+        // This signed wire value counts observations; it is not a collection size.
+        let observations: Int64 = metric.count
+        let values = [metric.mean, metric.min, metric.max, metric.last]
+        return observations >= 0 && values.compactMap { $0 }.allSatisfy(\.isFinite)
+            && (observations != 0 || values.allSatisfy { $0 == nil })
+            && (metric.min == nil || metric.max == nil || metric.min! <= metric.max!)
     }
 
     private static func decodeColumns(

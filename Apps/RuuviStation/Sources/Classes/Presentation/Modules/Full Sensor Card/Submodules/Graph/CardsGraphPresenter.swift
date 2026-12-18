@@ -55,24 +55,25 @@ class CardsGraphPresenter: NSObject {
         load: { [weak self] query in
             guard let cloud = self?.cloud else { throw CloudGraphError.unavailable }
             return try await cloud.loadHistoryPage(query)
-        }, scope: { [weak self] in self?.cloud?.historyCacheScope }, changed: { [weak self] viewport, preserving in
-            guard let self, self.usesCloudSummaries else { return }
-            self.renderCloudHistory(viewport, preservingViewport: preserving)
-        }, progress: { [weak self] progress in
-            self?.isLoadingHistory = progress != nil
-            self?.view?.setCloudHistoryProgress(progress)
-        }, failed: { [weak self] error, lostAccess in
-            guard let self else { return }
-            self.isLoadingHistory = false
-            if lostAccess {
-                self.datasource.removeAll()
-                self.chartModules.removeAll()
-                self.view?.clearChartHistory()
-            }
-            self.view?.setHasChartData(!lostAccess && !self.datasource.isEmpty && self.cloudGraph.viewport != nil)
-            self.errorPresenter.present(error: CloudHistoryPresentationError(error))
-        }, isVisible: { [weak self] in self?.view?.graphIsVisibleForUser == true }
-    )
+        }, scope: { [weak self] in self?.cloud?.historyCacheScope },
+        callbacks: .init(
+            changed: { [weak self] viewport, preserving in
+                guard let self, self.usesCloudSummaries else { return }
+                self.renderCloudHistory(viewport, preservingViewport: preserving)
+            }, progress: { [weak self] progress in
+                self?.isLoadingHistory = progress != nil
+                self?.view?.setCloudHistoryProgress(progress)
+            }, failed: { [weak self] error, lostAccess in
+                guard let self else { return }
+                self.isLoadingHistory = false
+                if lostAccess {
+                    self.datasource.removeAll()
+                    self.chartModules.removeAll()
+                    self.view?.clearChartHistory()
+                }
+                self.view?.setHasChartData(!lostAccess && !self.datasource.isEmpty && self.cloudGraph.viewport != nil)
+                self.errorPresenter.present(error: CloudHistoryPresentationError(error))
+            }, isVisible: { [weak self] in self?.view?.graphIsVisibleForUser == true }))
 
     // MARK: Observation Tokens
     private var advertisementToken: ObservationToken?
@@ -1764,8 +1765,9 @@ extension CardsGraphPresenter {
                 guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
                 self?.isExportingHistory = false
                 self?.view?.showExportSheet(with: url)
-            } catch is CancellationError { }
-            catch {
+            } catch is CancellationError {
+                // Cancelling export is a user action and must not show an error.
+            } catch {
                 self?.isExportingHistory = false
                 self?.errorPresenter.present(error: CloudHistoryPresentationError(error))
             }

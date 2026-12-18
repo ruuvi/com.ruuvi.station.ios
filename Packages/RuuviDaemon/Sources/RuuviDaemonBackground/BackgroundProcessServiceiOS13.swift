@@ -57,17 +57,16 @@ public final class BackgroundProcessServiceiOS13: BackgroundProcessService {
             if operations.count > 0 {
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 1
-                let lastOperation = operations.last!
-
-                lastOperation.completionBlock = {
-                    task.setTaskCompleted(success: !lastOperation.isCancelled)
+                let completion = PruningCompletion(count: operations.count) { success in
+                    task.setTaskCompleted(success: success)
                 }
-
+                for operation in operations {
+                    operation.completionBlock = { [weak operation] in
+                        completion.finished(cancelled: operation?.isCancelled ?? true)
+                    }
+                }
+                task.expirationHandler = { queue.cancelAllOperations() }
                 queue.addOperations(operations, waitUntilFinished: false)
-
-                task.expirationHandler = {
-                    queue.cancelAllOperations()
-                }
             } else {
                 task.setTaskCompleted(success: true)
             }

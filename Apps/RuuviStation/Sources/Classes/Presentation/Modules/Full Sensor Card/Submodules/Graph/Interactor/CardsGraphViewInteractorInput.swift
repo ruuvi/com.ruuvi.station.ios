@@ -36,7 +36,8 @@ protocol CardsGraphViewInteractorInput: AnyObject {
 }
 
 extension CardsGraphViewInteractorInput {
-    func historyPage(sensor: String, from: Date, to: Date, before: HistoryRecordCursor?) async throws -> HistoryRecordPage {
+    func historyPage(sensor _: String, from _: Date, to _: Date, before _: HistoryRecordCursor?) async throws
+        -> HistoryRecordPage {
         HistoryRecordPage(records: [], next: nil)
     }
     func configureCloudGraph(withTag sensor: AnyRuuviTagSensor, settings: SensorSettings?) {

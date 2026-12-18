@@ -14,8 +14,12 @@ final class PaginatedGraphGestureTests: XCTestCase {
         var starts = 0
         var completions = 0
         var began = false
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "gesture-test" },
-            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0), changed: { _, _ in }, progress: { value in
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "gesture-test" },
+            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in },
+                progress: { value in
                 if value == 0 { starts += 1 }
                 if value != nil { began = true }
                 if value == nil && began {
@@ -24,7 +28,7 @@ final class PaginatedGraphGestureTests: XCTestCase {
                     if completions == 1 { initial.fulfill() }
                     if completions == 2 { refreshed.fulfill() }
                 }
-            }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+                }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1096 * 24, metrics: [.temperature], decode: { _, _ in [:] })
         await fulfillment(of: [initial], timeout: 3)
@@ -59,8 +63,12 @@ final class PaginatedGraphGestureTests: XCTestCase {
         var began = false
         var completions = 0
         var starts = 0
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "gesture-test" },
-            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0), changed: { _, _ in }, progress: { value in
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "gesture-test" },
+            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in },
+                progress: { value in
                 if value != nil { began = true }
                 if value == 0 { starts += 1 }
                 if value == nil && began {
@@ -68,7 +76,7 @@ final class PaginatedGraphGestureTests: XCTestCase {
                     if completions == 1 { initial.fulfill() }
                     if completions == 2 { detail.fulfill() }
                 }
-            }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+                }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 24, metrics: [.temperature], decode: { _, _ in [:] })
         await fulfillment(of: [initial], timeout: 3)
@@ -100,11 +108,15 @@ final class PaginatedGraphGestureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         var began = false
         var completed = false
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "gesture-test" },
-            cache: CloudHistoryPageCache(directory: root), changed: { _, _ in }, progress: { value in
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "gesture-test" },
+            cache: CloudHistoryPageCache(directory: root),
+            callbacks: .init(
+                changed: { _, _ in },
+                progress: { value in
                 if value != nil { began = true }
                 if value == nil && began && !completed { completed = true; finished.fulfill() }
-            }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+                }, failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1096 * 24, metrics: [.temperature], decode: { _, _ in [:] })
         await fulfillment(of: [paused], timeout: 3)

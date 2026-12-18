@@ -38,7 +38,7 @@ final class RuuviGraphSyncButton: UIView {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder _: NSCoder) { fatalError("init(coder _:) has not been implemented") }
 
     func setCloudProgress(_ fraction: Double?) {
         cloudProgress = fraction.flatMap { $0.isFinite ? max(0, min(1, $0)) : nil }

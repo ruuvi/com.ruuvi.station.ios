@@ -73,8 +73,9 @@ final class PaginatedHistoryLiveTests: XCTestCase {
             decodeClock.add(ProcessInfo.processInfo.systemUptime - began)
             return values
         }
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "synthetic-live", cache: cache,
-            now: now, decoderKey: "synthetic-v1", load: source.load, decode: decode) {
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "synthetic-live", options: .init(cache: cache, now: now, decoderKey: "synthetic-v1"),
+            load: source.load, decode: decode) {
             viewport.replaceOverview(update.series)
             if first == nil && !update.series.samples(.temperature).isEmpty { first = (ProcessInfo.processInfo.systemUptime - began) * 1000 }
             drawTimes.append(draw(viewport, controller: controller, settings: settings, variants: variants, preserving: true))
@@ -98,8 +99,10 @@ final class PaginatedHistoryLiveTests: XCTestCase {
         let cachedNow = Date()
         // Real downloads can exceed a minute. Cache validity must use current time,
         // and the rolling dense/sparse boundary can require a small refresh.
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "synthetic-live", cache: cache,
-            now: cachedNow, decoderKey: "synthetic-v1", load: source.load, decode: decode) {
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "synthetic-live",
+            options: .init(cache: cache, now: cachedNow, decoderKey: "synthetic-v1"),
+            load: source.load, decode: decode) {
             viewport.replaceOverview(update.series)
             _ = draw(viewport, controller: controller, settings: settings, variants: variants, preserving: true)
             final = update
@@ -118,9 +121,12 @@ final class PaginatedHistoryLiveTests: XCTestCase {
             let detail = try CloudGraphQuery(sensors: query.sensors, since: lower, until: upper, metrics: query.metrics)
             let request = try XCTUnwrap(viewport.move(to: Double(lower)...Double(upper), force: true))
             var last: CloudHistoryProgress?
-            for try await update in CloudHistoryStream.snapshots(query: detail, scope: "synthetic-live", cache: cache,
-                now: Date(), decoderKey: "synthetic-v1",
-                load: { _ in XCTFail("Cached zoom unexpectedly used the network"); throw CancellationError() }, decode: decode) {
+            for try await update in CloudHistoryStream.snapshots(
+                query: detail, scope: "synthetic-live",
+                options: .init(cache: cache, now: Date(), decoderKey: "synthetic-v1"),
+                load: { _ in
+                    XCTFail("Cached zoom unexpectedly used the network"); throw CancellationError()
+                }, decode: decode) {
                 last = update
             }
             let update = try XCTUnwrap(last)

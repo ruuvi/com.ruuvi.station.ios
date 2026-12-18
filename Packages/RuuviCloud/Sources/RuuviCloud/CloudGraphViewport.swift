@@ -96,7 +96,8 @@ public struct CloudGraphViewport: Sendable {
         if overview.history != nil {
             // Finer prepared windows win, regardless of which request finished last.
             let series = ([overview] + (isZoomed ? contexts : []) + (detail.map { [$0] } ?? [])).enumerated().sorted {
-                let a = $0.element.until - $0.element.since, b = $1.element.until - $1.element.since
+                let a = $0.element.until - $0.element.since
+                let b = $1.element.until - $1.element.since
                 return a == b ? $0.offset < $1.offset : a > b
             }.map(\.element)
             return series.enumerated().map { index, item in
@@ -108,9 +109,8 @@ public struct CloudGraphViewport: Sendable {
                 result.loadedRanges = (item.loadedRanges ?? [item.since...item.until]).flatMap { excluded.missing(in: $0) }
                 if let history = item.history {
                     result.history = CloudHistoryPlot(range: history.range,
-                        samples: history.samples.mapValues { rows in rows.filter { row in
-                            !excluded.ranges.contains { $0.contains(row.timestamp) }
-                        } }, totals: history.totals, counts: history.counts, statisticsPartial: history.statisticsPartial)
+                        samples: history.samples.mapValues { Self.excluding($0, ranges: excluded.ranges) },
+                        totals: history.totals, counts: history.counts, statisticsPartial: history.statisticsPartial)
                 }
                 return result
             }
@@ -133,7 +133,7 @@ public struct CloudGraphViewport: Sendable {
         }
         if let history = overview.history {
             outside.history = CloudHistoryPlot(range: history.range,
-                samples: history.samples.mapValues { samples in samples.filter { sample in !detailRanges.contains { $0.contains(sample.timestamp) } } },
+                samples: history.samples.mapValues { Self.excluding($0, ranges: detailRanges) },
                 totals: [:], counts: [:])
         }
         return [outside, detail]
@@ -154,7 +154,8 @@ public struct CloudGraphViewport: Sendable {
         let start = max(Double(timeline.since), range.lowerBound)
         let end = min(Double(timeline.until), range.upperBound)
         guard start.isFinite, end.isFinite, start <= end else { return true }
-        let lower = Int64(floor(start)), upper = Int64(ceil(end))
+        let lower = Int64(floor(start))
+        let upper = Int64(ceil(end))
         var covered = CloudHistoryRanges()
         for range in ranges { covered.insert(range) }
         return covered.missing(in: lower...upper).isEmpty
@@ -162,14 +163,27 @@ public struct CloudGraphViewport: Sendable {
 
     public func segments(_ metric: CloudGraphMetricName) -> [[CloudGraphSample]] {
         if overview.history != nil { return rawSegments(metric) }
-        return displaySeries.flatMap { series in
-            let samples = series.samples(metric)
-            let covered = series.loadedRanges.map { ranges in ranges.map { range in samples.filter { range.contains($0.timestamp) } } } ?? [samples]
-            return covered.flatMap { samples in
-                let groups = Dictionary(grouping: samples, by: \.segment)
-                return groups.keys.sorted().map { groups[$0]! }
-            }
-        }.sorted { ($0.first?.timestamp ?? 0) < ($1.first?.timestamp ?? 0) }
+        return displaySeries.flatMap { Self.coveredSegments($0, metric: metric) }
+            .sorted { ($0.first?.timestamp ?? 0) < ($1.first?.timestamp ?? 0) }
+    }
+
+    private static func excluding(_ samples: [CloudGraphSample], ranges: [ClosedRange<Int64>]) -> [CloudGraphSample] {
+        samples.filter { sample in !ranges.contains { $0.contains(sample.timestamp) } }
+    }
+
+    private static func coveredSegments(_ series: CloudGraphSeries, metric: CloudGraphMetricName)
+        -> [[CloudGraphSample]] {
+        let samples = series.samples(metric)
+        var covered: [[CloudGraphSample]] = []
+        if let ranges = series.loadedRanges {
+            for range in ranges { covered.append(samples.filter { range.contains($0.timestamp) }) }
+        } else {
+            covered = [samples]
+        }
+        return covered.flatMap { samples in
+            let groups = Dictionary(grouping: samples, by: \.segment)
+            return groups.keys.sorted().map { groups[$0]! }
+        }
     }
 
     /// Raw overview and detail are drawings of the same readings. Their request
@@ -240,9 +254,16 @@ public struct CloudGraphViewport: Sendable {
         var sourceCoverage = CloudHistoryRanges()
         for range in source.loadedRanges ?? [source.since...source.until] { sourceCoverage.insert(range) }
         let sourceComplete = sourceCoverage.missing(in: source.since...source.until).isEmpty
-        let phase: CloudHistoryStatisticsPhase = historyFailed ? .failed
-            : (source.history?.statisticsPartial == true ? .partial
-                : (matches && sourceComplete ? .ready : (values != nil ? .partial : .updating)))
+        let phase: CloudHistoryStatisticsPhase
+        if historyFailed {
+            phase = .failed
+        } else if source.history?.statisticsPartial == true {
+            phase = .partial
+        } else if matches && sourceComplete {
+            phase = .ready
+        } else {
+            phase = values != nil ? .partial : .updating
+        }
         return CloudHistoryStatisticsDisplay(values: values, phase: phase)
     }
 

@@ -8,6 +8,75 @@ import RuuviPersistence
 import XCTest
 
 final class HistoryLocalPagingTests: XCTestCase {
+    func testOptionalIndexFailurePreservesSchemaAndRetries() throws {
+        let fixture = try LocalHistoryDatabase()
+        var required = GRDB.DatabaseMigrator()
+        required.registerMigration("fixture schema") { db in
+            try db.execute(sql: "CREATE TABLE preserved (value INTEGER)")
+            try db.execute(sql: "INSERT INTO preserved VALUES (42)")
+        }
+        let installed = try SQLiteGRDBDatabase.migrateRequiredSchemaAndHistoryIndexes(
+            fixture.dbPool, required: required
+        ) { db in
+            try SQLiteGRDBDatabase.installHistoryReadIndexes(in: db)
+            throw DatabaseError(resultCode: .SQLITE_FULL)
+        }
+        XCTAssertFalse(installed)
+        try fixture.dbPool.read { db in
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT value FROM preserved"), 42)
+            XCTAssertFalse(try db.indexes(on: "ruuvi_tag_sensor_records").contains { $0.name == "history_mac_date" })
+            XCTAssertFalse(try required.appliedIdentifiers(db).contains("Add bounded history read indexes"))
+        }
+        XCTAssertTrue(try SQLiteGRDBDatabase.migrateRequiredSchemaAndHistoryIndexes(fixture.dbPool, required: required))
+        XCTAssertTrue(
+            try SQLiteGRDBDatabase.migrateRequiredSchemaAndHistoryIndexes(fixture.dbPool, required: required),
+            "Relaunch after a successful optional migration must still work")
+        var incompatible = required
+        incompatible.registerMigration("required failure") { _ in throw DatabaseError(resultCode: .SQLITE_ERROR) }
+        XCTAssertThrowsError(
+            try SQLiteGRDBDatabase.migrateRequiredSchemaAndHistoryIndexes(fixture.dbPool, required: incompatible))
+    }
+
+    func testCancellationStopsPruningBetweenBoundedTransactions() async throws {
+        let fixture = try LocalHistoryDatabase()
+        let persistence = RuuviPersistenceSQLite(context: fixture)
+        let cutoff = Date(timeIntervalSince1970: 1_700_000_000)
+        try await fixture.dbPool.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO ruuvi_tag_sensors (id,mac,name,version,isConnectable)
+                    VALUES ('fixture','AA:BB:CC:DD:EE:FF','Synthetic',5,0)
+                    """
+            )
+            for index in 0..<6003 {
+                try db.execute(
+                    sql: """
+                        INSERT INTO ruuvi_tag_sensor_records
+                        (id,ruuviTagId,mac,date,source,version,temperatureOffset,humidityOffset,pressureOffset)
+                        VALUES (?,?,?, ?,?,5,0,0,0)
+                        """,
+                    arguments: [
+                        "row-\(index)", "fixture", "AA:BB:CC:DD:EE:FF", cutoff.addingTimeInterval(-1),
+                        RuuviTagSensorRecordSource.advertisement.rawValue,
+                    ])
+            }
+        }
+        var checks = 0  // Invoked serially on the persistence writer.
+        do {
+            try await persistence.pruneHistory("AA:BB:CC:DD:EE:FF", before: cutoff) {
+                checks += 1
+                return checks > 2
+            }
+            XCTFail("Expected cancellation before the second batch")
+        } catch is CancellationError {
+            // The committed first batch remains valid; the second must not start.
+        }
+        let remaining = try await fixture.dbPool.read { db in
+            try Int.fetchOne(db, sql: "SELECT count(*) FROM ruuvi_tag_sensor_records")
+        }
+        XCTAssertEqual(remaining, 1003)
+    }
+
     func testExistingLocalRowsSurviveIndexMigrationAndPageWithoutDuplicates() async throws {
         let fixture = try LocalHistoryDatabase()
         let persistence = RuuviPersistenceSQLite(context: fixture)

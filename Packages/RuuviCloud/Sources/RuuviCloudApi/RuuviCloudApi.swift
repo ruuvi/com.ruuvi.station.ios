@@ -149,12 +149,12 @@ public protocol RuuviCloudApiFactory {
 public extension RuuviCloudApi {
     var historyCacheEnvironment: String? { nil }
     @available(iOS 15.0, macOS 12.0, *)
-    func loadHistoryPage(_ query: CloudHistoryPageQuery, authorization: String) async throws -> CloudHistoryPage {
+    func loadHistoryPage(_ _: CloudHistoryPageQuery, authorization _: String) async throws -> CloudHistoryPage {
         throw CloudGraphError.unavailable
     }
 
     @available(iOS 15.0, macOS 12.0, *)
-    func loadGraph(_ query: CloudGraphQuery, authorization: String) async throws -> CloudGraphResponse {
+    func loadGraph(_ _: CloudGraphQuery, authorization _: String) async throws -> CloudGraphResponse {
         throw CloudGraphError.unavailable
     }
 }

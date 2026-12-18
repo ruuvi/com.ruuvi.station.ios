@@ -291,11 +291,11 @@ public extension RuuviCloud {
 public extension RuuviCloud {
     var historyCacheScope: String? { nil }
     @available(iOS 15.0, macOS 12.0, *)
-    func loadHistoryPage(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+    func loadHistoryPage(_ _: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
         throw CloudGraphError.unavailable
     }
     @available(iOS 15.0, macOS 12.0, *)
-    func loadGraph(_ query: CloudGraphQuery) async throws -> CloudGraphResponse {
+    func loadGraph(_ _: CloudGraphQuery) async throws -> CloudGraphResponse {
         throw CloudGraphError.unavailable
     }
 }

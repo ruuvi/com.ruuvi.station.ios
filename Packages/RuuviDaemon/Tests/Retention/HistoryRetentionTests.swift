@@ -6,6 +6,9 @@ import RuuviCloud
 #else
 @testable import RuuviLocal
 #endif
+#if !SWIFT_PACKAGE
+@testable import RuuviDaemon
+#endif
 import XCTest
 
 @available(iOS 15.0, macOS 12.0, *)
@@ -110,3 +113,49 @@ extension HistoryRetentionTests {
         XCTAssertNil(reopened.previews.peek(scope: "fixture", key: "preview", query: query))
     }
 }
+
+#if !SWIFT_PACKAGE
+final class PruningOperationCancellationTests: XCTestCase {
+    func testCancelBeforeStartDoesNotRunWork() {
+        let operation = RuuviTagDataPruningOperation { _ in XCTFail("Cancelled work ran") }
+        operation.cancel()
+        operation.start()
+        XCTAssertTrue(operation.isCancelled)
+        XCTAssertTrue(operation.isFinished)
+    }
+
+    func testCancelWaitsForActiveWorkAndCancelsTask() async {
+        let started = expectation(description: "active batch")
+        let finished = expectation(description: "operation finished")
+        let gate = DispatchSemaphore(value: 0)
+        let operation = RuuviTagDataPruningOperation { cancelled in
+            started.fulfill()
+            gate.wait()
+            XCTAssertTrue(cancelled())
+            XCTAssertTrue(Task.isCancelled)
+        }
+        operation.completionBlock = { finished.fulfill() }
+        let queue = OperationQueue()
+        queue.addOperation(operation)
+        await fulfillment(of: [started], timeout: 3)
+        operation.cancel()
+        XCTAssertTrue(operation.isCancelled)
+        XCTAssertTrue(operation.isExecuting)
+        XCTAssertFalse(operation.isFinished, "Cancellation cannot finish an active database batch")
+        gate.signal()
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertTrue(operation.isFinished)
+    }
+
+    func testBackgroundCompletionWaitsForActiveAndQueuedOperations() {
+        var results: [Bool] = []
+        let completion = PruningCompletion(count: 3) { results.append($0) }
+        completion.finished(cancelled: true)
+        completion.finished(cancelled: true)
+        XCTAssertTrue(results.isEmpty, "Cancelling queued operations must not finish the background task")
+        completion.finished(cancelled: true)
+        XCTAssertEqual(results, [false])
+    }
+}
+
+#endif

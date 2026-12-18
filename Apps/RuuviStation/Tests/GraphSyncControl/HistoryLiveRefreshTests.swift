@@ -14,10 +14,13 @@ final class HistoryLiveRefreshTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         var downloads = 0
         var firstCompleted = false
-        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "synthetic-live" },
-            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0), changed: { _, _ in },
-            progress: { if $0 != nil { downloads += 1 } else if downloads > 0 { firstCompleted = true } }, failed: { error, _ in XCTFail("Unexpected \(error)") },
-            isVisible: { true }, clock: { now })
+        let loader = PaginatedCloudGraphLoader(
+            load: { await source.load($0) }, scope: { "synthetic-live" },
+            cache: CloudHistoryPageCache(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in },
+                progress: { if $0 != nil { downloads += 1 } else if downloads > 0 { firstCompleted = true } },
+                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 730 * 24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
         for _ in 0..<100 {
@@ -82,10 +85,12 @@ extension HistoryLiveRefreshTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var downloadStarts = 0
         func makeLoader() -> PaginatedCloudGraphLoader {
-            PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "synthetic-navigation" },
-                cache: CloudHistoryPageCache(directory: root), changed: { _, _ in },
-                progress: { if $0 != nil { downloadStarts += 1 } }, failed: { error, _ in XCTFail("Unexpected \(error)") },
-                isVisible: { true }, clock: { now })
+            PaginatedCloudGraphLoader(
+                load: { await source.load($0) }, scope: { "synthetic-navigation" },
+                cache: CloudHistoryPageCache(directory: root),
+                callbacks: .init(
+                    changed: { _, _ in }, progress: { if $0 != nil { downloadStarts += 1 } },
+                    failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }), clock: { now })
         }
         var loader = makeLoader()
         defer { loader.stop(clear: true) }
@@ -168,9 +173,11 @@ extension HistoryLiveRefreshTests {
         var cache = CloudHistoryPageCache(directory: root)
         var emitted: [CloudGraphViewport] = []
         func makeLoader() -> PaginatedCloudGraphLoader {
-            PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "preview-synthetic" }, cache: cache,
-                changed: { viewport, _ in emitted.append(viewport) }, progress: { _ in },
-                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+            PaginatedCloudGraphLoader(
+                load: { await source.load($0) }, scope: { "preview-synthetic" }, cache: cache,
+                callbacks: .init(
+                    changed: { viewport, _ in emitted.append(viewport) }, progress: { _ in },
+                    failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }), clock: { now })
         }
         var loader = makeLoader()
         defer { loader.stop(clear: true) }
@@ -243,9 +250,11 @@ extension HistoryLiveRefreshTests {
         let local = SyncedHistoryRecords()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "sync" },
-            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+        let loader = PaginatedCloudGraphLoader(
+            load: { await source.load($0) }, scope: { "sync" }, cache: .init(directory: root),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { error, _ in XCTFail("Unexpected \(error)") },
+                isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         func start() {
             loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
@@ -285,9 +294,11 @@ extension HistoryLiveRefreshTests {
         let source = LiveRefreshSource()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "sync" },
-            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+        let loader = PaginatedCloudGraphLoader(
+            load: { await source.load($0) }, scope: { "sync" }, cache: .init(directory: root),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { error, _ in XCTFail("Unexpected \(error)") },
+                isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
                      decode: { _, _ in [.temperature: 20] })

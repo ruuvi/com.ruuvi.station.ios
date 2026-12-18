@@ -153,8 +153,9 @@ extension CloudHistoryExportPagingTests {
             return .init(sensor: request.sensor, measurements: [.init(timestamp: request.until, data: "00", rssi: nil)])
         }
         do {
-            for try await _ in CloudHistoryStream.snapshots(query: try .init(sensors: [sensor], since: 100, until: 200),
-                scope: "original", cache: cache, load: load, decode: { _, _ in [:] }) { }
+            for try await _ in CloudHistoryStream.snapshots(
+                query: try .init(sensors: [sensor], since: 100, until: 200), scope: "original",
+                options: .init(cache: cache), load: load, decode: { _, _ in [:] }) {}
             XCTFail("Expected access failure")
         } catch CloudGraphError.unauthorized { }
         let saved = try await cache.candidates(scope: "original", sensor: sensor)

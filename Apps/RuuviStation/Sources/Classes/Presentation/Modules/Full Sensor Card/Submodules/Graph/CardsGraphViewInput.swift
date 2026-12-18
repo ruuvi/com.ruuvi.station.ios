@@ -64,20 +64,22 @@ protocol CardsGraphViewInput: ViewInput {
 }
 
 extension CardsGraphViewInput {
-    func setExportInProgress(_ exporting: Bool) {
+    func setExportInProgress(_ _: Bool) {
         // Views without export UI ignore this optional state; the graph controller implements it.
     }
-    func setCloudHistoryProgress(_ fraction: Double?) {
+    func setCloudHistoryProgress(_ _: Double?) {
         // Views without cloud progress UI need no update; the graph controller implements it.
     }
-    func setCloudHistoryLimit(hours: Int?) {
+    func setCloudHistoryLimit(hours _: Int?) {
         // Views without a duration menu ignore this limit; the graph controller enforces it.
     }
-    func setHistoryDurationPresets(enabled: Bool) {
+    func setHistoryDurationPresets(enabled _: Bool) {
         // Views without a duration menu need no preset update; the graph controller implements it.
     }
-    func setChartViewData(from data: [RuuviGraphViewDataModel], settings: RuuviLocalSettings,
-                          preservingViewport: Bool) {
+    func setChartViewData(
+        from data: [RuuviGraphViewDataModel], settings: RuuviLocalSettings,
+        preservingViewport _: Bool
+    ) {
         setChartViewData(from: data, settings: settings)
     }
 }

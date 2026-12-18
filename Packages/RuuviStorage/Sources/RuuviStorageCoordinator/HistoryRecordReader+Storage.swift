@@ -15,3 +15,10 @@ extension RuuviStorageCoordinator: HistoryPruningAuthorization {
         return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
     }
 }
+
+extension RuuviStorageCoordinator: HistoryRecordPruner {
+    func pruneHistory(_ id: String, before: Date, cancelled: @escaping () -> Bool) async throws {
+        guard let pruner = historyRecordPruner else { return }
+        try await pruner.pruneHistory(id, before: before, cancelled: cancelled)
+    }
+}

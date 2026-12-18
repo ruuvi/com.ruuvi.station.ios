@@ -88,8 +88,12 @@ public final class CloudHistoryDiagnostics {
         nextRequest += 1
         let request = Request(id: nextRequest, generation: generation, started: ProcessInfo.processInfo.systemUptime)
         let host = baseURL.host?.lowercased() ?? ""
-        let server = host == "testnet.ruuvi.com" ? "test" :
-            (["network.ruuvi.com", "api.ruuvi.com"].contains(host) ? "production" : "other")
+        let server: String
+        switch host {
+        case "testnet.ruuvi.com": server = "test"
+        case "network.ruuvi.com", "api.ruuvi.com": server = "production"
+        default: server = "other"
+        }
         append("request=\(request.id) GET /get server=\(server) \(alias(query.sensor))"
             + " since=\(wire.since) until=\(wire.until) mode=\(wire.mode.rawValue) limit=1500 sort=desc"
             + " requested_since=\(query.since) requested_until=\(query.until) " + Self.calendarContext)

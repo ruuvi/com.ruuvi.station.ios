@@ -24,7 +24,7 @@ public final class DataPruningOperationsManager {
         ruuviStorage.readAll().on(success: { [weak self] sensors in
             guard let self else { promise.succeed(value: []); return }
             let operations = sensors.map {
-                RuuviTagDataPruningOperation(id: $0.id, ruuviPool: self.ruuviPool, storage: self.ruuviStorage)
+                RuuviTagDataPruningOperation(id: $0.id, storage: self.ruuviStorage)
             }
             promise.succeed(value: operations)
         }, failure: { error in

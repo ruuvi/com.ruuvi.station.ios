@@ -20,7 +20,8 @@ final class CloudHistoryPaginationTests: XCTestCase {
         let calls = HistoryTestCalls()
         let count = 1096 * 96 + 1
         var final: CloudHistoryProgress?
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "synthetic", cache: cache, decoderKey: "temperature-and-counter-v1",
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "synthetic", options: .init(cache: cache, decoderKey: "temperature-and-counter-v1"),
             load: { request in
                 await calls.record(request)
                 XCTAssertEqual(request.mode, .sparse)
@@ -42,9 +43,14 @@ final class CloudHistoryPaginationTests: XCTestCase {
         let requested = await calls.requests
         XCTAssertGreaterThan(requested.count, 70)
         XCTAssertTrue(zip(requested, requested.dropFirst()).allSatisfy { $0.until > $1.until })
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "synthetic", cache: cache, decoderKey: "temperature-and-counter-v1",
-            load: { _ in XCTFail("Complete historical cache must not redownload"); throw CancellationError() },
-            decode: { _, _ in XCTFail("Prepared cached values must not re-decode BLE"); return [:] }) {
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "synthetic", options: .init(cache: cache, decoderKey: "temperature-and-counter-v1"),
+            load: { _ in
+                XCTFail("Complete historical cache must not redownload"); throw CancellationError()
+            },
+            decode: { _, _ in
+                XCTFail("Prepared cached values must not re-decode BLE"); return [:]
+            }) {
             final = update
         }
         XCTAssertEqual(final?.readings, count)
@@ -59,7 +65,8 @@ final class CloudHistoryPaginationTests: XCTestCase {
         for offset in [50, 100, 25] {
             let query = try CloudGraphQuery(sensors: [sensor], since: end - Int64(offset), until: end, metrics: [.temperature])
             var final: CloudHistoryProgress?
-            for try await update in CloudHistoryStream.snapshots(query: query, scope: "synthetic", cache: cache,
+            for try await update in CloudHistoryStream.snapshots(
+                query: query, scope: "synthetic", options: .init(cache: cache),
                 load: { request in
                     let rows = stride(from: request.until, through: request.since, by: -1).prefix(17).map {
                         CloudHistoryPage.Reading(timestamp: $0, data: "00", rssi: -80)
@@ -77,9 +84,11 @@ final class CloudHistoryPaginationTests: XCTestCase {
         let now = Date(); let end = Int64(now.timeIntervalSince1970)
         let query = try CloudGraphQuery(sensors: [sensor], since: end - 2 * 86400, until: end)
         let calls = HistoryTestCalls()
-        for try await _ in CloudHistoryStream.snapshots(query: query, scope: "synthetic", cache: cache, now: now,
-            load: { request in await calls.record(request); return CloudHistoryPage(sensor: request.sensor, measurements: []) },
-            decode: values) { }
+        for try await _ in CloudHistoryStream.snapshots(
+            query: query, scope: "synthetic", options: .init(cache: cache, now: now),
+            load: { request in
+                await calls.record(request); return CloudHistoryPage(sensor: request.sensor, measurements: [])
+            }, decode: values) {}
         let requests = await calls.requests
         XCTAssertEqual(requests.map(\.mode), [.dense, .sparse])
         XCTAssertEqual(requests[0].since, requests[1].until + 1)
@@ -146,10 +155,14 @@ extension CloudHistoryPaginationTests {
             })
         }
         let cache = CloudHistoryPageCache(directory: root)
-        for try await _ in CloudHistoryStream.snapshots(query: query, scope: "fixture", cache: cache, refresh: .init(), load: source, decode: values) { }
+        for try await _ in CloudHistoryStream.snapshots(
+            query: query, scope: "fixture", options: .init(cache: cache, refresh: .init()), load: source, decode: values
+        ) {}
         let initialCalls = await calls.requests.count
         var final: CloudHistoryProgress?
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "fixture", cache: .init(directory: root), refresh: .init(), load: source, decode: values) {
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "fixture", options: .init(cache: .init(directory: root), refresh: .init()),
+            load: source, decode: values) {
             XCTAssertFalse(update.downloading); final = update
         }
         let warmCalls = await calls.requests.count
@@ -157,7 +170,9 @@ extension CloudHistoryPaginationTests {
         let candidates = try await cache.candidates(scope: "fixture", sensor: sensor)
         let missing = try XCTUnwrap(candidates.first { $0.lower > query.since && $0.upper < query.until })
         try FileManager.default.removeItem(at: findPage(missing, root: root))
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "fixture", cache: .init(directory: root), refresh: .init(), load: source, decode: values) { final = update }
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "fixture", options: .init(cache: .init(directory: root), refresh: .init()),
+            load: source, decode: values) { final = update }
         let repaired = await calls.requests.dropFirst(initialCalls)
         XCTAssertFalse(repaired.isEmpty)
         XCTAssertTrue(repaired.allSatisfy { $0.since >= missing.lower && $0.until <= missing.upper })
@@ -258,9 +273,11 @@ extension CloudHistoryPaginationTests {
         try await save(1400...1499, times: Array(stride(from: 1400, through: 1498, by: 2)), date: 3, payload: "64")
         var final: CloudHistoryProgress?
         let query = try CloudGraphQuery(sensors: [sensor], since: 0, until: 3999, metrics: [.temperature])
-        for try await update in CloudHistoryStream.snapshots(query: query,
-            scope: "fixture", cache: cache, refresh: .init(), load: { _ in XCTFail("Stored coverage must be reused"); throw CancellationError() },
-            decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] }) { final = update }
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "fixture", options: .init(cache: cache, refresh: .init()),
+            load: { _ in
+                XCTFail("Stored coverage must be reused"); throw CancellationError()
+            }, decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] }) { final = update }
         XCTAssertEqual(final?.readings, 2000)
         XCTAssertEqual(final?.series.statistics(.temperature, in: 0...3999)?.max, 100)
     }
@@ -327,8 +344,10 @@ extension CloudHistoryPaginationTests {
                 XCTFail("Complete archive must not download"); throw CancellationError()
             }
             var result: CloudHistoryProgress?
-            for try await update in CloudHistoryStream.snapshots(query: query, scope: "freshness", cache: cache,
-                load: load, decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] }) { result = update }
+            for try await update in CloudHistoryStream.snapshots(
+                query: query, scope: "freshness", options: .init(cache: cache), load: load,
+                decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] })
+            { result = update }
             let expected: [Int64] = empty ? [100, 250, 300] : [100, 200, 250, 300]
             XCTAssertEqual(result?.series.samples(.temperature).map(\.timestamp), expected)
             XCTAssertEqual(result?.series.statistics(.temperature)?.max, empty ? 10 : 22)

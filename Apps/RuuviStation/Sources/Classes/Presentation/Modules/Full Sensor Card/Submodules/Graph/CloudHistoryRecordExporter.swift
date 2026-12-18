@@ -30,15 +30,31 @@ enum CloudHistoryRecordExporter {
             let records = try page.measurements.map { try record($0, sensor: page.sensor) }
             try await CloudHistoryLocalMerger.mergeValues(cloud: records, range: range,
                 timestamp: { Int64(floor($0.date.timeIntervalSince1970)) }, local: { range, cursor in
-                    let before = try cursor.map { value -> HistoryRecordCursor in
-                        guard let data = Data(base64Encoded: value) else { throw CloudGraphError.invalid("Invalid local history cursor.") }
-                        return try JSONDecoder().decode(HistoryRecordCursor.self, from: data)
-                    }
-                    let local = try await interactor.historyPage(sensor: localID,
-                        from: Date(timeIntervalSince1970: Double(range.lowerBound)),
-                        to: Date(timeIntervalSince1970: Double(range.upperBound) + 0.999), before: before)
-                    return .init(values: local.records, next: try local.next.map { try JSONEncoder().encode($0).base64EncodedString() })
-                }, consume: { try consume($0.map { $0 as RuuviTagSensorRecord }) })
+                    try await localPage(range, cursor: cursor, sensor: localID, interactor: interactor)
+                }, consume: { rows in try consume(recordsForExport(rows)) })
         }
     }
+
+    private static func recordsForExport(_ rows: [AnyRuuviTagSensorRecord]) -> [RuuviTagSensorRecord] {
+        rows.map { $0 as RuuviTagSensorRecord }
+    }
+
+    private static func localPage(
+        _ range: ClosedRange<Int64>, cursor: String?, sensor: String,
+        interactor: CardsGraphViewInteractorInput
+    ) async throws -> CloudHistoryLocalMerger.ValuePage<AnyRuuviTagSensorRecord> {
+        let before = try cursor.map { value -> HistoryRecordCursor in
+            guard let data = Data(base64Encoded: value) else {
+                throw CloudGraphError.invalid("Invalid local history cursor.")
+            }
+            return try JSONDecoder().decode(HistoryRecordCursor.self, from: data)
+        }
+        let page = try await interactor.historyPage(
+            sensor: sensor,
+            from: Date(timeIntervalSince1970: Double(range.lowerBound)),
+            to: Date(timeIntervalSince1970: Double(range.upperBound) + 0.999), before: before)
+        return .init(
+            values: page.records, next: try page.next.map { try JSONEncoder().encode($0).base64EncodedString() })
+    }
+
 }

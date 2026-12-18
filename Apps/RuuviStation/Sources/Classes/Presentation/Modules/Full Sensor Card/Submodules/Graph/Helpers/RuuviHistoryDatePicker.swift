@@ -13,7 +13,7 @@ final class RuuviHistoryDatePicker: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder _: NSCoder) { fatalError("init(coder _:) has not been implemented") }
     override func viewDidLoad() {
         super.viewDidLoad()
         title = NSLocalizedString("history.custom", tableName: "History", value: "Custom dates…", comment: "History dates")
@@ -27,7 +27,8 @@ final class RuuviHistoryDatePicker: UIViewController {
         }
         startPicker.date = max(allowed.lowerBound, selected.lowerBound)
         endPicker.date = min(allowed.upperBound, selected.upperBound)
-        let from = UILabel(), through = UILabel()
+        let from = UILabel()
+        let through = UILabel()
         from.text = NSLocalizedString("history.from", tableName: "History", value: "From", comment: "First day")
         through.text = NSLocalizedString("history.through", tableName: "History", value: "Through", comment: "Last day")
         let stack = UIStackView(arrangedSubviews: [from, startPicker, through, endPicker])

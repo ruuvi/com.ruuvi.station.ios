@@ -17,9 +17,11 @@ final class HistoryInteractionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var starts = 0
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: .init(directory: root), changed: { _, _ in }, progress: { if $0 == 0 { starts += 1 } },
-            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" }, cache: .init(directory: root),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { if $0 == 0 { starts += 1 } },
+                failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { await source.calls == 1 }
@@ -41,9 +43,11 @@ final class HistoryInteractionTests: XCTestCase {
         let source = InteractionHistorySource(blockedCall: 2)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "zoom-out" },
-            cache: .init(directory: root, maximumBytes: 0), changed: { _, _ in }, progress: { _ in },
-            failed: { _, _ in XCTFail("Cancelled detail must not fail the overview") }, isVisible: { true })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "zoom-out" }, cache: .init(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in },
+                failed: { _, _ in XCTFail("Cancelled detail must not fail the overview") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 240, metrics: [.temperature], decode: { _, _ in [:] })
         // Ten days uses two lanes. Block the second lane only after overview completes.
@@ -71,9 +75,12 @@ final class HistoryInteractionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var displays = 0
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: .init(directory: root, maximumBytes: 0), changed: { _, _ in displays += 1 }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" },
+            cache: .init(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in displays += 1 }, progress: { _ in },
+                failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { loader.viewport?.historyLoading == false }
@@ -97,9 +104,12 @@ final class HistoryInteractionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var now = Date()
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: .init(directory: root, maximumBytes: 0), changed: { _, _ in }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true }, clock: { now })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" },
+            cache: .init(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { error, _ in XCTFail("Unexpected error: \(error)") },
+                isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { loader.viewport?.historyLoading == false }
@@ -123,9 +133,13 @@ final class HistoryInteractionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         var displays = 0
         var now = Date()
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: .init(directory: root, maximumBytes: 0), changed: { _, _ in displays += 1 }, progress: { _ in },
-            failed: { error, _ in XCTFail("Background refresh must retain the graph: \(error)") }, isVisible: { true }, clock: { now })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" },
+            cache: .init(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in displays += 1 }, progress: { _ in },
+                failed: { error, _ in XCTFail("Background refresh must retain the graph: \(error)") },
+                isVisible: { true }), clock: { now })
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { loader.viewport?.historyLoading == false }
@@ -147,9 +161,11 @@ final class HistoryInteractionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var errors = 0
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: .init(directory: root, maximumBytes: 0), changed: { _, _ in }, progress: { _ in },
-            failed: { _, _ in errors += 1 }, isVisible: { true })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" },
+            cache: .init(directory: root, maximumBytes: 0),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { _, _ in errors += 1 }, isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { loader.viewport?.historyLoading == false }
@@ -183,9 +199,11 @@ final class HistoryInteractionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = CloudHistoryPageCache(directory: root)
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "interaction" },
-            cache: cache, changed: { _, _ in }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "interaction" }, cache: cache,
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { error, _ in XCTFail("Unexpected error: \(error)") },
+                isVisible: { true }))
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], decode: { _, _ in [:] })
         await eventually { await source.calls == 1 }
         let clearing = loader.clear()
@@ -242,10 +260,11 @@ extension HistoryInteractionTests {
         let source = BufferedHistorySource(now: now)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "buffered" },
-            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
-            failed: { error, _ in XCTFail("Unexpected error: \(error)") }, isVisible: { true },
-            clock: { Date(timeIntervalSince1970: Double(now)) })
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "buffered" }, cache: .init(directory: root),
+            callbacks: .init(
+                changed: { _, _ in }, progress: { _ in }, failed: { error, _ in XCTFail("Unexpected error: \(error)") },
+                isVisible: { true }), clock: { Date(timeIntervalSince1970: Double(now)) })
         defer { loader.stop(clear: true) }
         loader.start(sensor: "FA:00:00:00:00:01", hours: 1096*24, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
         await eventually { await source.blocked }
@@ -299,10 +318,12 @@ extension HistoryInteractionTests {
         let source = PartialDetailHistorySource()
         var emitted: [CloudGraphViewport] = []
         var errors = 0
-        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "partial-detail" },
+        let loader = PaginatedCloudGraphLoader(
+            load: { try await source.load($0) }, scope: { "partial-detail" },
             cache: .init(directory: root, maximumBytes: 0),
-            changed: { view, _ in emitted.append(view) }, progress: { _ in },
-            failed: { _, _ in errors += 1 }, isVisible: { true })
+            callbacks: .init(
+                changed: { view, _ in emitted.append(view) }, progress: { _ in }, failed: { _, _ in errors += 1 },
+                isVisible: { true }))
         defer { loader.stop(clear: true) }
         loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
                      decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] })

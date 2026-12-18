@@ -28,13 +28,13 @@ protocol CardsGraphViewOutput: AnyObject {
 }
 
 extension CardsGraphViewOutput {
-    func viewDidSelectCustomHistory(from: Date, through: Date) {
+    func viewDidSelectCustomHistory(from _: Date, through _: Date) {
         // Outputs without custom history ignore this event; the graph presenter handles it.
     }
-    func viewDidChangeGraphViewport(_ range: ClosedRange<Double>) {
+    func viewDidChangeGraphViewport(_ _: ClosedRange<Double>) {
         // Outputs without viewport loading need no action; the graph presenter handles it.
     }
-    func viewDidChangeGraphInteraction(active: Bool) {
+    func viewDidChangeGraphInteraction(active _: Bool) {
         // Outputs without deferred graph updates need no action; the graph presenter handles it.
     }
 }

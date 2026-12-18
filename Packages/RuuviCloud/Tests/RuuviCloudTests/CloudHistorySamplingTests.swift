@@ -73,8 +73,10 @@ final class CloudHistorySamplingTests: XCTestCase {
         }
         let calls = RefreshTestCalls()
         var final: CloudHistoryProgress?
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "fixture", cache: cache, now: now,
-            refresh: .init(recentHours: 48, now: now), load: { request in
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "fixture",
+            options: .init(cache: cache, now: now, refresh: .init(recentHours: 48, now: now)),
+            load: { request in
                 await calls.record(request)
                 return .init(sensor: request.sensor, measurements: [])
             }, decode: { _, _ in [.temperature: 1] }) { final = update }

@@ -139,15 +139,22 @@ public actor CloudHistoryPageCache {
         // File-system failures propagate instead of deleting valid stored coverage.
         let data = try Data(contentsOf: url)
         guard let cached = try? JSONDecoder().decode(CachedPage.self, from: data),
-              cached.values.map({ $0.count == cached.page.measurements.count && $0.allSatisfy { values in
-                  values.count <= CloudGraphMetricName.allCases.count && values.allSatisfy {
-                      CloudGraphMetricName(rawValue: $0.key) != nil && $0.value.isFinite
-                  }
-              } }) ?? true,
+            Self.validPreparedValues(cached),
               let query = try? CloudHistoryPageQuery(sensor: sensor, since: entry.lower, until: entry.upper, mode: entry.mode),
               (try? query.validate(cached.page)) != nil else { return nil }
         return cached
     }
+    private static func validPreparedValues(_ cached: CachedPage) -> Bool {
+        guard let rows = cached.values else { return true }
+        return rows.count == cached.page.measurements.count
+            && rows.allSatisfy { values in
+                values.count <= CloudGraphMetricName.allCases.count
+                    && values.allSatisfy {
+                        CloudGraphMetricName(rawValue: $0.key) != nil && $0.value.isFinite
+                    }
+            }
+    }
+
     public func read(_ entry: Entry, sensor: String) throws -> CachedPage? {
         try open()
         let current = try entries(scope: entry.scope, sensorKey: entry.sensor)
@@ -317,7 +324,8 @@ public final class CloudHistoryPreviewStore: @unchecked Sendable {
             samples: item.plot.samples.mapValues { $0.filter { range.contains($0.timestamp) } },
             totals: item.plot.totals, counts: item.plot.counts, statisticsPartial: true)
         series.loadedRanges = item.coverage.compactMap {
-            let lower = max(query.since, $0.lowerBound), upper = min(query.until, $0.upperBound)
+            let lower = max(query.since, $0.lowerBound)
+            let upper = min(query.until, $0.upperBound)
             return lower <= upper ? lower...upper : nil
         }
         return series

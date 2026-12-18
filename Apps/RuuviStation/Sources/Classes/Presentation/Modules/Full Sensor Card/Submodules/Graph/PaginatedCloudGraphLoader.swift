@@ -38,13 +38,18 @@ final class PaginatedCloudGraphLoader {
     private var selected: ClosedRange<Int64>?
     private(set) var viewport: CloudGraphViewport?
 
-    init(load: @escaping CloudHistoryStream.Load, scope: @escaping () -> String?,
-         cache: CloudHistoryPageCache = .shared,
-         changed: @escaping (CloudGraphViewport, Bool) -> Void, progress: @escaping (Double?) -> Void,
-         failed: @escaping (Error, Bool) -> Void, isVisible: @escaping () -> Bool, clock: @escaping () -> Date = Date.init) {
+    init(
+        load: @escaping CloudHistoryStream.Load, scope: @escaping () -> String?,
+        cache: CloudHistoryPageCache = .shared, callbacks: Callbacks, clock: @escaping () -> Date = Date.init
+    ) {
         self.clock = clock
-        self.load = load; self.scope = scope; self.cache = cache
-        self.changed = changed; self.progress = progress; self.failed = failed; self.isVisible = isVisible
+        self.load = load
+        self.scope = scope
+        self.cache = cache
+        changed = callbacks.changed
+        progress = callbacks.progress
+        failed = callbacks.failed
+        isVisible = callbacks.isVisible
     }
     deinit { contextTask?.cancel(); overviewTask?.cancel(); detailTask?.cancel(); timer?.invalidate() }
 
@@ -148,8 +153,11 @@ final class PaginatedCloudGraphLoader {
     }
 
     func clear() -> Task<Void, Error> {
-        let scope = currentScope, sensor = query?.sensors.first
-        let overview = overviewTask, detail = detailTask, context = contextTask
+        let scope = currentScope
+        let sensor = query?.sensors.first
+        let overview = overviewTask
+        let detail = detailTask
+        let context = contextTask
         stop(clear: true)
         let cache = cache
         return Task {
@@ -234,14 +242,21 @@ final class PaginatedCloudGraphLoader {
                 try Task.checkCancellation()
                 guard self.scope() == scope else { throw CloudGraphError.unauthorized }
                 if !silent { self.progress(nil) }
-                CloudHistoryDiagnostics.shared.graph(silent ? .refresh : (request == nil ? .overview : .detail),
-                                                      query: query)
+                if silent {
+                    CloudHistoryDiagnostics.shared.graph(.refresh, query: query)
+                } else {
+                    CloudHistoryDiagnostics.shared.graph(request == nil ? .overview : .detail, query: query)
+                }
                 let began = ProcessInfo.processInfo.systemUptime
-                let stream = CloudHistoryStream.snapshots(query: query, scope: scope, cache: self.cache, now: self.clock(),
-                                                         decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
-                                                         refresh: policy,
-                                                         local: self.local, previewKey: request == nil ? self.previewKey : nil,
-                                                         load: CloudHistoryStream.scopedLoad(scope: scope,
+                let stream = CloudHistoryStream.snapshots(
+                    query: query, scope: scope,
+                    options: .init(
+                        cache: self.cache, now: self.clock(),
+                        decoderKey: self.decoderRevision + "|"
+                            + query.metrics.map(\.rawValue).sorted().joined(separator: ","), refresh: policy,
+                        local: self.local, previewKey: request == nil ? self.previewKey : nil),
+                    load: CloudHistoryStream.scopedLoad(
+                        scope: scope,
                                                              currentScope: self.scope, load: self.load), decode: decode)
                 for try await update in stream {
                     try Task.checkCancellation()
@@ -402,9 +417,13 @@ private extension PaginatedCloudGraphLoader {
             do {
                 if !network { try await Task.sleep(nanoseconds: 80_000_000) }
                 if network { CloudHistoryDiagnostics.shared.graph(.prefetch, query: contextQuery) }
-                let stream = CloudHistoryStream.snapshots(query: contextQuery, scope: scope, cache: self.cache, now: self.clock(),
-                    decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
-                    refresh: policy, local: self.local,
+                let stream = CloudHistoryStream.snapshots(
+                    query: contextQuery, scope: scope,
+                    options: .init(
+                        cache: self.cache, now: self.clock(),
+                        decoderKey: self.decoderRevision + "|"
+                            + query.metrics.map(\.rawValue).sorted().joined(separator: ","), refresh: policy,
+                        local: self.local),
                     load: CloudHistoryStream.scopedLoad(scope: scope, currentScope: self.scope, load: self.load),
                     decode: decode)
                 for try await update in stream {
@@ -429,4 +448,13 @@ private extension PaginatedCloudGraphLoader {
         }
     }
 
+}
+
+extension PaginatedCloudGraphLoader {
+    struct Callbacks {
+        let changed: (CloudGraphViewport, Bool) -> Void
+        let progress: (Double?) -> Void
+        let failed: (Error, Bool) -> Void
+        let isVisible: () -> Bool
+    }
 }

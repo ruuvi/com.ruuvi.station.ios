@@ -44,94 +44,166 @@ public enum CloudHistoryStream {
         public init(since: Int64, started: Date) { self.since = since; self.started = started }
     }
 
-    public static func snapshots(query: CloudGraphQuery, scope: String, cache: CloudHistoryPageCache = .shared,
-                                 now: Date = Date(), decoderKey: String? = nil, refresh: Refresh? = nil,
-                                 local: CloudHistoryLocalMerger.Load? = nil, previewKey: String? = nil,
+    public struct Options {
+        public let cache: CloudHistoryPageCache
+        public let now: Date
+        public let decoderKey: String?
+        public let refresh: Refresh?
+        public let local: CloudHistoryLocalMerger.Load?
+        public let previewKey: String?
+
+        public init(
+            cache: CloudHistoryPageCache = .shared, now: Date = Date(), decoderKey: String? = nil,
+            refresh: Refresh? = nil, local: CloudHistoryLocalMerger.Load? = nil, previewKey: String? = nil
+        ) {
+            self.cache = cache
+            self.now = now
+            self.decoderKey = decoderKey
+            self.refresh = refresh
+            self.local = local
+            self.previewKey = previewKey
+        }
+    }
+
+    public static func snapshots(
+        query: CloudGraphQuery, scope: String, options: Options = .init(),
                                  load: @escaping Load, decode: @escaping Decode)
         -> AsyncThrowingStream<CloudHistoryProgress, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task.detached(priority: .userInitiated) {
-                do {
-                    guard query.sensors.count == 1 else { throw CloudGraphError.invalid("Expected one history sensor.") }
-                    let savedPreview = (refresh?.cacheOnly == true ? nil : previewKey).flatMap { cache.previews.read(scope: scope, key: $0, query: query) }
-                    if let saved = savedPreview {
-                        continuation.yield(CloudHistoryProgress(series: saved, completedFraction: 0, complete: false,
-                            readings: 0, networkPages: 0, cachedPages: 0, downloading: false, preview: true))
-                    }
-                    var run = Run(query: query, split: Int64(now.timeIntervalSince1970) - 86400, renderPoints: refresh?.renderPoints ?? 400)
-                    run.displayPreview = savedPreview
-                    var preview = run
-                    var hasStaleRecent = false
-                    let pageLoader = CloudHistoryPagePipeline(load: load)
-                    let candidates = try await cache.candidates(scope: scope, sensor: query.sensors[0], now: now)
-                    for entry in candidates {
-                        try Task.checkCancellation()
-                        let lane = query.since...query.until
-                        guard entry.lower <= lane.upperBound,
-                              entry.upper >= lane.lowerBound else { continue }
-                        let range = max(entry.lower, lane.lowerBound)...min(entry.upper, lane.upperBound)
-                        let loaded = preview.combinedCoverage
-                        let missing = loaded.missing(in: range)
-                        guard !missing.isEmpty, let cached = try await cache.read(entry, sensor: query.sensors[0]) else { continue }
-                        let prepared = decoderKey != nil && cached.decoderKey == decoderKey ? cached.values : nil
-                        let values = try await preview.include(cached.page, ranges: missing, mode: entry.mode, decode: decode, prepared: prepared, local: local)
-                        preview.cachedPages += 1
-                        var reusable = missing
-                        if let refresh, refresh.networkSince == nil, refresh.since != .max, !(await cache.isFresh(entry, since: refresh.started)) {
-                            hasStaleRecent = hasStaleRecent || missing.contains { $0.upperBound >= refresh.since }
-                            reusable = missing.compactMap { range in
-                                let upper = min(range.upperBound, refresh.since - 1)
-                                return upper >= range.lowerBound ? range.lowerBound...upper : nil
-                            }
-                        }
-                        if !hasStaleRecent {
-                            // Until a stale recent interval is encountered these
-                            // states are identical. Reuse the reduction instead of
-                            // re-reading local pages and sampling every row twice.
-                            run = preview
-                        } else {
-                            _ = try await run.include(cached.page, ranges: reusable, mode: entry.mode, decode: decode, prepared: values, local: local)
-                            run.cachedPages += 1
-                        }
-                        preview.publish(to: continuation)
-                    }
-                    preview.publish(to: continuation, force: true)
-                    // Stored coverage is independent of today's dense/sparse request boundary.
-                    var requests: [CloudHistoryPageQuery] = []
-                    let stored = run.combinedCoverage
-                    for mode in [CloudHistoryPageQuery.Mode.dense, .sparse] {
-                        guard let lane = run.lane(mode) else { continue }
-                        let lower = max(lane.lowerBound, refresh?.networkSince ?? lane.lowerBound)
-                        guard lower <= lane.upperBound else { continue }
-                        for gap in stored.missing(in: lower...lane.upperBound).reversed() {
-                            requests.append(try CloudHistoryPageQuery(sensor: query.sensors[0], since: gap.lowerBound, until: gap.upperBound, mode: mode))
-                        }
-                    }
-                    run.networkTotal = requests.reduce(0) { $0 + $1.until - $1.since + 1 }
-                    for request in refresh?.cacheOnly == true ? [] : requests {
-                        run.downloading = true
-                        run.publish(to: continuation, force: true)
-                        try await pageLoader.pages(request) { page, request, covered in
-                            let values = try await run.include(page, ranges: [covered], mode: request.mode, decode: decode, local: local)
-                            run.networkPages += 1
-                            run.networkCovered += covered.upperBound - covered.lowerBound + 1
-                            try await cache.save(page, query: request, covered: covered, scope: scope, now: now,
-                                                 decoderKey: decoderKey, values: decoderKey == nil ? nil : values)
-                            let refreshingRecent = hasStaleRecent && refresh.map { covered.lowerBound >= $0.since } == true
-                            if !refreshingRecent { run.publish(to: continuation, force: run.networkPages == 1) }
-                        }
-                    }
-                    if let previewKey, refresh?.cacheOnly != true {
-                        var series = run.summary.series
-                        series.loadedRanges = run.combinedCoverage.ranges
-                        series.history?.statisticsPartial = !run.combinedCoverage.missing(in: query.since...query.until).isEmpty
-                        cache.previews.save(scope: scope, key: previewKey, series: series)
-                    }
-                    run.publish(to: continuation, force: true, complete: true)
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
+        let producer = Producer(query: query, scope: scope, options: options, load: load, decode: decode)
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task.detached(priority: .userInitiated) { await producer.produce(to: continuation) }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private struct Producer {
+        let query: CloudGraphQuery
+        let scope: String
+        let options: Options
+        let load: Load
+        let decode: Decode
+
+        private var cache: CloudHistoryPageCache { options.cache }
+        private var now: Date { options.now }
+        private var decoderKey: String? { options.decoderKey }
+        private var refresh: Refresh? { options.refresh }
+        private var local: CloudHistoryLocalMerger.Load? { options.local }
+        private var previewKey: String? { options.previewKey }
+
+        func produce(to continuation: AsyncThrowingStream<CloudHistoryProgress, Error>.Continuation) async {
+            do {
+                guard query.sensors.count == 1 else { throw CloudGraphError.invalid("Expected one history sensor.") }
+                let savedPreview = (refresh?.cacheOnly == true ? nil : previewKey).flatMap {
+                    cache.previews.read(scope: scope, key: $0, query: query)
+                }
+                if let saved = savedPreview {
+                    continuation.yield(
+                        CloudHistoryProgress(
+                            series: saved, completedFraction: 0, complete: false,
+                            readings: 0, networkPages: 0, cachedPages: 0, downloading: false, preview: true))
+                }
+                var run = Run(
+                    query: query, split: Int64(now.timeIntervalSince1970) - 86400,
+                    renderPoints: refresh?.renderPoints ?? 400)
+                run.displayPreview = savedPreview
+                let restored = try await restoreCache(initial: run, to: continuation)
+                run = restored.run
+                let hasStaleRecent = restored.hasStaleRecent
+                let pageLoader = CloudHistoryPagePipeline(load: load)
+                let requests = try requests(for: run)
+                run.networkTotal = requests.reduce(0) { $0 + $1.until - $1.since + 1 }
+                for request in refresh?.cacheOnly == true ? [] : requests {
+                    run.downloading = true
+                    run.publish(to: continuation, force: true)
+                    try await pageLoader.pages(request) { page, request, covered in
+                        let values = try await run.include(
+                            page, ranges: [covered], mode: request.mode, decode: decode, local: local)
+                        run.networkPages += 1
+                        run.networkCovered += covered.upperBound - covered.lowerBound + 1
+                        try await cache.save(
+                            page, query: request, covered: covered, scope: scope, now: now,
+                            decoderKey: decoderKey, values: decoderKey == nil ? nil : values)
+                        let refreshingRecent = hasStaleRecent && refresh.map { covered.lowerBound >= $0.since } == true
+                        if !refreshingRecent { run.publish(to: continuation, force: run.networkPages == 1) }
+                    }
+                }
+                if let previewKey, refresh?.cacheOnly != true {
+                    var series = run.summary.series
+                    series.loadedRanges = run.combinedCoverage.ranges
+                    series.history?.statisticsPartial = !run.combinedCoverage.missing(in: query.since...query.until)
+                        .isEmpty
+                    cache.previews.save(scope: scope, key: previewKey, series: series)
+                }
+                run.publish(to: continuation, force: true, complete: true)
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+
+        private func requests(for run: Run) throws -> [CloudHistoryPageQuery] {
+            // Stored coverage is independent of today's dense/sparse request boundary.
+            var requests: [CloudHistoryPageQuery] = []
+            let stored = run.combinedCoverage
+            for mode in [CloudHistoryPageQuery.Mode.dense, .sparse] {
+                guard let lane = run.lane(mode) else { continue }
+                let lower = max(lane.lowerBound, options.refresh?.networkSince ?? lane.lowerBound)
+                guard lower <= lane.upperBound else { continue }
+                for gap in stored.missing(in: lower...lane.upperBound).reversed() {
+                    requests.append(
+                        try CloudHistoryPageQuery(
+                            sensor: query.sensors[0], since: gap.lowerBound, until: gap.upperBound, mode: mode))
+                }
+            }
+            return requests
+        }
+
+        private func restoreCache(
+            initial: Run, to continuation: AsyncThrowingStream<CloudHistoryProgress, Error>.Continuation
+        ) async throws -> (run: Run, hasStaleRecent: Bool) {
+            var run = initial
+            var preview = initial
+            var hasStaleRecent = false
+            let candidates = try await cache.candidates(scope: scope, sensor: query.sensors[0], now: now)
+            for entry in candidates {
+                try Task.checkCancellation()
+                let lane = query.since...query.until
+                guard entry.lower <= lane.upperBound,
+                    entry.upper >= lane.lowerBound
+                else { continue }
+                let range = max(entry.lower, lane.lowerBound)...min(entry.upper, lane.upperBound)
+                let loaded = preview.combinedCoverage
+                let missing = loaded.missing(in: range)
+                guard !missing.isEmpty, let cached = try await cache.read(entry, sensor: query.sensors[0]) else {
+                    continue
+                }
+                let prepared = decoderKey != nil && cached.decoderKey == decoderKey ? cached.values : nil
+                let values = try await preview.include(
+                    cached.page, ranges: missing, mode: entry.mode, decode: decode, prepared: prepared, local: local
+                )
+                preview.cachedPages += 1
+                var reusable = missing
+                if let refresh, refresh.networkSince == nil, refresh.since != .max,
+                    !(await cache.isFresh(entry, since: refresh.started)) {
+                    hasStaleRecent = hasStaleRecent || missing.contains { $0.upperBound >= refresh.since }
+                    reusable = missing.compactMap { range in
+                        let upper = min(range.upperBound, refresh.since - 1)
+                        return upper >= range.lowerBound ? range.lowerBound...upper : nil
+                    }
+                }
+                if !hasStaleRecent {
+                    // Until a stale recent interval is encountered these
+                    // states are identical. Reuse the reduction instead of
+                    // re-reading local pages and sampling every row twice.
+                    run = preview
+                } else {
+                    _ = try await run.include(
+                        cached.page, ranges: reusable, mode: entry.mode, decode: decode, prepared: values,
+                        local: local)
+                    run.cachedPages += 1
+                }
+                preview.publish(to: continuation)
+            }
+            preview.publish(to: continuation, force: true)
+            return (run, hasStaleRecent)
         }
     }
 
@@ -193,7 +265,12 @@ public enum CloudHistoryStream {
             let clock = ProcessInfo.processInfo.systemUptime
             guard force || clock - lastPublish >= 0.25 else { return }
             lastPublish = clock
-            let fraction = complete ? 1 : (networkTotal > 0 ? min(1, Double(networkCovered) / Double(networkTotal)) : 0)
+            let fraction: Double
+            if complete {
+                fraction = 1
+            } else {
+                fraction = networkTotal > 0 ? min(1, Double(networkCovered) / Double(networkTotal)) : 0
+            }
             let combined = combinedCoverage
             var series = summary.series
             series.loadedRanges = combined.ranges

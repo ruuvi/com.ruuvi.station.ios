@@ -130,7 +130,8 @@ final class CloudHistoryRetryTests: XCTestCase {
         let query = try CloudGraphQuery(sensors: ["AA:BB:CC:DD:EE:FF"], since: 100, until: 200, metrics: [.temperature])
         let calls = RetryTestCalls()
         var final: CloudHistoryProgress?
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "retry-test", cache: cache,
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "retry-test", options: .init(cache: cache),
             load: { request in
                 let count = await calls.record(request.until)
                 if request.until == 150 && count == 1 { throw CloudGraphError.http(status: 500, retryAfter: nil) }
@@ -142,9 +143,11 @@ final class CloudHistoryRetryTests: XCTestCase {
         XCTAssertEqual(final?.networkPages, 3)
         let cursors = await calls.cursors
         XCTAssertEqual(cursors, [200, 150, 150, 100])
-        for try await update in CloudHistoryStream.snapshots(query: query, scope: "retry-test", cache: cache,
-            load: { _ in XCTFail("Completed cache redownloaded after retry"); throw CancellationError() },
-            decode: { _, _ in [.temperature: 20] }) { final = update }
+        for try await update in CloudHistoryStream.snapshots(
+            query: query, scope: "retry-test", options: .init(cache: cache),
+            load: { _ in
+                XCTFail("Completed cache redownloaded after retry"); throw CancellationError()
+            }, decode: { _, _ in [.temperature: 20] }) { final = update }
         XCTAssertEqual(final?.readings, 101)
         XCTAssertEqual(final?.networkPages, 0)
     }

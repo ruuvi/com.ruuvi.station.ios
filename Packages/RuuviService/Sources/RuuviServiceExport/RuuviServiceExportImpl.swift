@@ -98,6 +98,10 @@ public final class RuuviServiceExportImpl: RuuviServiceExport, RuuviServiceHisto
                                             settings: ruuviLocalSettings, records: [], includeAll: true)
         var completed = false
         defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
+        func cells(_ record: RuuviTagSensorRecord) -> [String] {
+            let calibrated = record.with(sensorSettings: settings)
+            return columns.map { $0.cellExtractor(calibrated) }
+        }
         if xlsx {
             var options = lxw_workbook_options()
             options.constant_memory = 1
@@ -124,8 +128,7 @@ public final class RuuviServiceExportImpl: RuuviServiceExport, RuuviServiceHisto
                             try write(columns.map(\.header), at: 0)
                             row = 1
                         }
-                        let calibrated = record.with(sensorSettings: settings)
-                        try write(columns.map { $0.cellExtractor(calibrated) }, at: row)
+                        try write(cells(record), at: row)
                         row += 1
                     }
                 }
@@ -150,8 +153,7 @@ public final class RuuviServiceExportImpl: RuuviServiceExport, RuuviServiceHisto
                 try autoreleasepool {
                     var buffer = Data()
                     for record in records {
-                        let calibrated = record.with(sensorSettings: settings)
-                        buffer.append(line(columns.map { $0.cellExtractor(calibrated) }))
+                        buffer.append(line(cells(record)))
                     }
                     try file.write(contentsOf: buffer)
                 }
