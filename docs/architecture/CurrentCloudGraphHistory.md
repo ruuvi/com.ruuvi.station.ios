@@ -56,8 +56,11 @@ gesture does not reload an unchanged, completed detail window. An unfinished
 overview resumes backfill from cached coverage. Explicit and scheduled refreshes
 remain separate from gesture completion. Cancelled streams cannot clear a newer
 load or schedule its refresh. Updates preserve X transforms and explicit Y zoom;
-unzoomed Y bounds expand as older extrema become available. Closing/backgrounding
-cancels requests and timers. Obsolete tasks cannot publish, and session changes
+unzoomed Y bounds expand as older extrema become available. Explicit Sync and
+successful Bluetooth sync replay the visible window from the archive plus current local rows, fetching only missing cloud coverage. A sync
+completed during a gesture waits for that gesture to finish and preserves zoom.
+Passive metadata notifications retain the unchanged-query fast path.
+Closing/backgrounding cancels requests and timers. Obsolete tasks cannot publish, and session changes
 or lost access clear displayed history. Historical detail is not polled every
 minute. Completed views refresh only after the last successful sync while visible and honor
 rate-limit retry delays. A custom date picker is bounded by the sensor's plan.
@@ -104,7 +107,9 @@ new download; migration cannot recover files that were already discarded.
 The Sync control says Downloading only while fetching network gaps, with progress
 relative to those gaps. Reading local files and rebuilding a graph do not start a
 cloud-download progress cycle. Account/session/server partitions and access checks
-remain in force; tokens never appear in archive paths or payloads.
+remain in force; every page request (including prefetch and export) checks its
+captured scope before requesting and again before returning data to the archive.
+Tokens never appear in archive paths or payloads.
 
 Each sensor's `maxHistoryDays` limits cloud durations, including owner allowances
 for shared sensors, up to 1,096 days. Local sensors show at most ten days. Free
@@ -120,8 +125,13 @@ selected graph duration and is not capped to the graph's 1,096-day UI limit.
 Pruning runs opportunistically on foregrounding (at most hourly) and through the
 OS background scheduler. SQL deletes use bounded 5,000-row transactions off the
 main thread, recheck the current plan inside each transaction, and match complete
-MAC/LUID identities. Partial cache pages retain aligned readings/prepared values
-and valid coverage. The latest-value table stays intact. Archives are retained across navigation and app restart. Server retention and authorization still apply.
+MAC/LUID identities. Archive sensor keys use canonical uppercase MAC addresses.
+Archive pruning checks the current allowance again when publishing each replacement index, serialized
+with sensor plan writes by a SQLite writer transaction. An intervening upgrade,
+unknown plan or removed sensor prevents that commit; unpublished replacement
+files are discarded and the original archive remains intact. Page preparation
+and obsolete-file cleanup stay outside the transaction. Partial cache pages retain
+aligned readings/prepared values and valid coverage. The latest-value table stays intact. Archives are retained across navigation and app restart. Server retention and authorization still apply.
 
 The hostless `RuuviHistoryRetentionTests` simulator suite passed six tests on
 2026-11-26: local/Free/owner/unknown policies, default versus saved settings,

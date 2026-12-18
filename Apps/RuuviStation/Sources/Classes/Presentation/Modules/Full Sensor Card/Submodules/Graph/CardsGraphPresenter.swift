@@ -406,6 +406,11 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
         source: GATTSyncStartSource
     ) -> Bool {
         guard let snapshot = snapshot else { return false }
+        if source == .manual, usesCloudSummaries, self.snapshot?.id == snapshot.id {
+            refreshHistory(refreshCloud: true)
+            // A cloud-only sensor has no Bluetooth connection to synchronize.
+            guard snapshot.identifierData.luid != nil else { return false }
+        }
         if source == .automatic, !isRuuviAir(snapshot) { return false }
         cancelScheduledAutoGattSync()
         // Check bluetooth
@@ -468,7 +473,7 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
             DispatchQueue.main.async { [weak self] in
                 guard self?.isActiveSyncSession(syncSessionId, for: snapshot.id) == true else { return }
                 guard self?.snapshot?.id == snapshot.id else { return }
-                self?.refreshHistory()
+                self?.refreshHistory(refreshCloud: true)
             }
         }, failure: { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
@@ -1108,7 +1113,7 @@ extension CardsGraphPresenter {
             DispatchQueue.main.async { [weak self] in
                 self?.refreshSyncUIForCurrentSnapshot()
                 if self?.snapshot?.id == target.id {
-                    self?.refreshHistory()
+                    self?.refreshHistory(refreshCloud: notification.name == .RuuviTagReadLogsOperationDidFinish)
                 }
             }
         } else {
@@ -1777,8 +1782,11 @@ extension CardsGraphPresenter {
         cloudGraph.setInteraction(active: active || isUserScrolling)
     }
 
-    private func refreshHistory() {
-        if usesCloudSummaries { loadCloudHistory() } else { interactor?.restartObservingData() }
+    private func refreshHistory(refreshCloud: Bool = false) {
+        if usesCloudSummaries {
+            loadCloudHistory()
+            if refreshCloud { cloudGraph.refreshAfterSync() }
+        } else { interactor?.restartObservingData() }
     }
 
     private func loadCloudHistory() {

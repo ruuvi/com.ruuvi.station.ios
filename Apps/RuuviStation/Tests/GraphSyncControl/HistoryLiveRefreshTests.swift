@@ -234,3 +234,93 @@ private actor HistoryPreviewGate {
         while !released { try await Task.sleep(nanoseconds: 10_000_000) }
     }
 }
+
+extension HistoryLiveRefreshTests {
+    func testSyncReplaysNewLocalReadingsWithoutReloadingCachedCloudHistory() async throws {
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let end = Int64(now.timeIntervalSince1970)
+        let source = LiveRefreshSource()
+        let local = SyncedHistoryRecords()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "sync" },
+            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
+            failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+        defer { loader.stop(clear: true) }
+        func start() {
+            loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
+                         local: { range, _ in await local.page(in: range) }, decode: { _, _ in [.temperature: 20] })
+        }
+        start()
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        await source.reset()
+        await local.add(at: end - 10, value: 99)
+        start()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(loader.viewport?.overview.samples(.temperature).contains { $0.value == 99 } ?? true,
+                       "Passive metadata updates must keep the completed graph and timer")
+        loader.refreshAfterSync()
+        await waitForSyncRefresh { loader.viewport?.overview.samples(.temperature).contains { $0.value == 99 } == true }
+        XCTAssertEqual(loader.viewport?.overview.history?.counts[.temperature], 3)
+        var requests = await source.requests
+        XCTAssertTrue(requests.isEmpty, "New Bluetooth rows must merge with the existing cloud archive")
+
+        loader.move(to: Double(end - 120)...Double(end))
+        await waitForSyncRefresh { loader.viewport?.detail != nil && loader.viewport?.historyLoading == false }
+        let visible = loader.viewport?.visible
+        loader.setInteraction(active: true)
+        await local.add(at: end - 20, value: 88)
+        loader.refreshAfterSync()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(loader.viewport?.detail?.samples(.temperature).contains { $0.value == 88 } ?? true)
+        loader.setInteraction(active: false)
+        await waitForSyncRefresh { loader.viewport?.detail?.samples(.temperature).contains { $0.value == 88 } == true }
+        XCTAssertEqual(loader.viewport?.visible, visible, "Sync must preserve the zoomed window")
+        requests = await source.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testExplicitSyncRequestsOnlyTheNewTailWithoutWaitingForTheMinuteTimer() async throws {
+        var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let source = LiveRefreshSource()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "sync" },
+            cache: .init(directory: root), changed: { _, _ in }, progress: { _ in },
+            failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }, clock: { now })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
+                     decode: { _, _ in [.temperature: 20] })
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        let previousUntil = try XCTUnwrap(loader.viewport?.timeline.until)
+        await source.reset()
+        now = now.addingTimeInterval(5)
+        loader.refreshAfterSync()
+        await waitForSyncRefresh {
+            loader.viewport?.timeline.until == Int64(now.timeIntervalSince1970)
+                && loader.viewport?.historyLoading == false
+        }
+        let requests = await source.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.since, previousUntil + 1)
+        XCTAssertEqual(requests.first?.until, previousUntil + 5)
+    }
+
+    private func waitForSyncRefresh(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<200 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTFail("History sync refresh did not settle", file: file, line: line)
+    }
+}
+
+private actor SyncedHistoryRecords {
+    private var values: [Int64: Double] = [:]
+    func add(at timestamp: Int64, value: Double) { values[timestamp] = value }
+    func page(in range: ClosedRange<Int64>) -> CloudHistoryLocalMerger.Page {
+        .init(readings: values.keys.filter { range.contains($0) }.sorted(by: >).map {
+            ($0, [.temperature: values[$0]!])
+        }, next: nil)
+    }
+}

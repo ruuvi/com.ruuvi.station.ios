@@ -24,7 +24,13 @@ class RuuviTagDataPruningOperation: AsyncOperation {
             ) else { state = .finished; return }
             if #available(iOS 15.0, macOS 12.0, *) {
                 Task {
-                    try? await CloudHistoryPageCache.shared.prune(sensor: id, before: Int64(cutoff.timeIntervalSince1970))
+                    try? await CloudHistoryPageCache.shared.prune(
+                        sensor: id, before: Int64(cutoff.timeIntervalSince1970)
+                    ) { [self] mutation in
+                        guard !isCancelled,
+                              let authorizer = storage as? HistoryPruningAuthorization else { return false }
+                        return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
+                    }
                     deleteRecords(before: cutoff)
                 }
             } else { deleteRecords(before: cutoff) }

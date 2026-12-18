@@ -14,6 +14,14 @@ public struct HistoryRecordPage {
     }
 }
 
+/// Runs a short archive mutation only while the current sensor plan permits its
+/// cutoff. Implementations serialize this check/mutation with sensor plan writes.
+/// Page preparation must happen before entering the mutation; it must not await.
+public protocol HistoryPruningAuthorization {
+    func authorizeHistoryPruning(_ id: String, before cutoff: Date,
+                                 mutation: () throws -> Void) throws -> Bool
+}
+
 /// Bounded local history, newest first. The row ID breaks equal-date ties.
 public protocol HistoryRecordReader {
     func historyPage(_ id: String, from: Date, to: Date, before: HistoryRecordCursor?, limit: Int) async throws -> HistoryRecordPage

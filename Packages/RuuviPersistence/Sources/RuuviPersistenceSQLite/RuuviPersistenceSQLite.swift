@@ -7,7 +7,7 @@ import RuuviContext
 import RuuviOntology
 
 // swiftlint:disable type_body_length
-public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService {
+public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService, HistoryPruningAuthorization {
     public typealias Entity = RuuviTagSQLite
     typealias Record = RuuviTagDataSQLite
     typealias RecordLatest = RuuviTagLatestDataSQLite
@@ -585,6 +585,23 @@ public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService {
             promise.fail(error: .grdb(error))
         }
         return promise.future
+    }
+
+    public func authorizeHistoryPruning(_ id: String, before cutoff: Date,
+                                        mutation: () throws -> Void) throws -> Bool {
+        // A read snapshot alone would not stop a concurrent plan upgrade in WAL
+        // mode. The writer transaction orders archive commits with sensor updates.
+        try database.dbPool.write { db in
+            guard let sensor = try Row.fetchOne(db,
+                sql: "SELECT isCloudSensor, maxHistoryDays FROM ruuvi_tag_sensors WHERE mac = ? OR luid = ? LIMIT 1",
+                arguments: [id, id]) else { return false }
+            let isCloud: Bool = sensor["isCloudSensor"] ?? false
+            let days: Int? = sensor["maxHistoryDays"]
+            guard let allowed = SensorHistoryRetention.cutoff(isCloud: isCloud, maxHistoryDays: days),
+                  cutoff <= allowed else { return false }
+            try mutation()
+            return true
+        }
     }
 
     public func deleteAllRecords(_ ruuviTagId: String, before date: Date) -> Future<Bool, RuuviPersistenceError> {

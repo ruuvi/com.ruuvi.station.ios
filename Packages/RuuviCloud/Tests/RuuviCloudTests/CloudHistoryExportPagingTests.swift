@@ -111,3 +111,62 @@ extension CloudHistoryExportPagingTests {
         XCTAssertEqual(requested.map { $0.since...$0.until }, [51...100, 0...9])
     }
 }
+
+extension CloudHistoryExportPagingTests {
+    func testScopedPageRejectsAccountChangeBeforeStartingTheRequest() async throws {
+        let request = try CloudHistoryPageQuery(sensor: sensor, since: 100, until: 200, mode: .sparse)
+        let load = CloudHistoryStream.scopedLoad(scope: "original", currentScope: { "replacement" }) { _ in
+            XCTFail("An old stream must not start a request with the replacement account")
+            throw CancellationError()
+        }
+        do { _ = try await load(request); XCTFail("Expected access failure") } catch CloudGraphError.unauthorized { }
+    }
+
+    func testExportRejectsChangedScopeBeforeSavingOrConsumingTheReply() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let account = HistoryTestScope()
+        let load = CloudHistoryStream.scopedLoad(scope: "original", currentScope: { account.value }) { request in
+            account.value = "replacement"
+            return .init(sensor: request.sensor, measurements: [.init(timestamp: 200, data: "00", rssi: nil)])
+        }
+        do {
+            try await CloudHistoryPageReader.read(query: .init(sensors: [sensor], since: 100, until: 200),
+                scope: "original", cache: cache, load: load) { _, _ in
+                    XCTFail("A changed-account reply must never reach the export writer")
+                }
+            XCTFail("Expected access failure")
+        } catch CloudGraphError.unauthorized { }
+        let saved = try await cache.candidates(scope: "original", sensor: sensor)
+        XCTAssertTrue(saved.isEmpty, "Validation must happen before the page is archived")
+    }
+
+    func testPaginatedStreamDoesNotCacheAChangedAccountPage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let account = HistoryTestScope()
+        let load = CloudHistoryStream.scopedLoad(scope: "original", currentScope: { account.value }) { request in
+            if request.until < 200 { account.value = "replacement" }
+            return .init(sensor: request.sensor, measurements: [.init(timestamp: request.until, data: "00", rssi: nil)])
+        }
+        do {
+            for try await _ in CloudHistoryStream.snapshots(query: try .init(sensors: [sensor], since: 100, until: 200),
+                scope: "original", cache: cache, load: load, decode: { _, _ in [:] }) { }
+            XCTFail("Expected access failure")
+        } catch CloudGraphError.unauthorized { }
+        let saved = try await cache.candidates(scope: "original", sensor: sensor)
+        XCTAssertTrue(saved.allSatisfy { $0.lower == 200 && $0.upper == 200 },
+                      "Only the original account's first page may be archived")
+    }
+}
+
+private final class HistoryTestScope: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scope = "original"
+    var value: String {
+        get { lock.lock(); defer { lock.unlock() }; return scope }
+        set { lock.lock(); defer { lock.unlock() }; scope = newValue }
+    }
+}

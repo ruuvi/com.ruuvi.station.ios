@@ -17,6 +17,20 @@ public enum CloudHistoryStream {
     public typealias Load = (CloudHistoryPageQuery) async throws -> CloudHistoryPage
     public typealias Decode = (CloudHistoryPage.Reading, String) -> [CloudGraphMetricName: Double]
 
+    /// A stream keeps its original account/environment even when its next page
+    /// starts after a sign-in change. Reject before requesting and before caching.
+    public static func scopedLoad(scope: String, currentScope: @escaping () -> String?,
+                                  load: @escaping Load) -> Load {
+        { query in
+            try Task.checkCancellation()
+            guard currentScope() == scope else { throw CloudGraphError.unauthorized }
+            let page = try await load(query)
+            try Task.checkCancellation()
+            guard currentScope() == scope else { throw CloudGraphError.unauthorized }
+            return page
+        }
+    }
+
     public struct Refresh: Sendable {
         public let since: Int64
         public let started: Date

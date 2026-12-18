@@ -22,10 +22,9 @@ enum CloudHistoryRecordExporter {
     static func read(query: CloudGraphQuery, scope: String, cloud: RuuviCloud,
                      localID: String, interactor: CardsGraphViewInteractorInput,
                      consume: @escaping ([RuuviTagSensorRecord]) throws -> Void) async throws {
-        try await CloudHistoryPageReader.read(query: query, scope: scope, refresh: .init(), load: { request in
-            guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
-            return try await cloud.loadHistoryPage(request)
-        }) { page, range in
+        let load = CloudHistoryStream.scopedLoad(scope: scope, currentScope: { cloud.historyCacheScope },
+                                                 load: { try await cloud.loadHistoryPage($0) })
+        try await CloudHistoryPageReader.read(query: query, scope: scope, refresh: .init(), load: load) { page, range in
             try Task.checkCancellation()
             guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
             let records = try page.measurements.map { try record($0, sensor: page.sensor) }

@@ -122,14 +122,15 @@ public actor CloudHistoryPageCache {
     }
     public func candidates(scope: String, sensor: String, now: Date = Date()) throws -> [Entry] {
         try open()
-        return try entries(scope: scope, sensorKey: hash(sensor)).filter { now.timeIntervalSince($0.created) >= -60 }.sorted {
+        return try entries(scope: scope, sensorKey: hash(sensor.uppercased()))
+            .filter { now.timeIntervalSince($0.created) >= -60 }.sorted {
             if $0.mode != $1.mode { return $0.mode == .dense }
             return $0.created > $1.created
         }
     }
     public func isFresh(_ entry: Entry, since date: Date) -> Bool { entry.created >= date }
     private func load(_ entry: Entry, sensor: String) throws -> CachedPage? {
-        guard entry.sensor == hash(sensor) else { return nil }
+        guard entry.sensor == hash(sensor.uppercased()) else { return nil }
         let url = file(entry)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
@@ -214,10 +215,12 @@ public actor CloudHistoryPageCache {
         try commit(remaining + [entry], scope: scope, sensorKey: sensorKey)
         for old in current where replaced.contains(old.id) { try? FileManager.default.removeItem(at: file(old)) }
     }
-    public func prune(sensor: String, before cutoff: Int64) throws {
+    public func prune(sensor: String, before cutoff: Int64,
+                      authorize: (_ mutation: () throws -> Void) throws -> Bool = { try $0(); return true }) throws {
         try open()
+        let sensor = sensor.uppercased()
         let sensorKey = hash(sensor)
-        previews.prune(sensor: sensor, before: cutoff)
+        guard try authorize({ previews.prune(sensor: sensor, before: cutoff) }) else { return }
         let scopes = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
         for scopeDirectory in scopes where (try scopeDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
             let directory = scopeDirectory.appendingPathComponent(sensorKey, isDirectory: true)
@@ -227,6 +230,13 @@ public actor CloudHistoryPageCache {
             let expired = current.filter { $0.lower < cutoff }
             guard let first = expired.first else { continue }
             var updated = current.filter { $0.lower >= cutoff }
+            var prepared: [Entry] = []
+            var committed = false
+            defer {
+                // An intervening upgrade/unknown plan leaves the old index and
+                // pages intact. Only discard our unpublished replacement files.
+                if !committed { for entry in prepared { try? FileManager.default.removeItem(at: file(entry)) } }
+            }
             for entry in expired where entry.upper >= cutoff {
                 try Task.checkCancellation()
                 guard let old = try load(entry, sensor: sensor) else { continue }
@@ -236,16 +246,22 @@ public actor CloudHistoryPageCache {
                 let data = try JSONEncoder().encode(trimmed)
                 let next = Entry(id: UUID(), scope: entry.scope, sensor: sensorKey, mode: entry.mode,
                                  lower: cutoff, upper: entry.upper, created: entry.created, bytes: data.count)
-                try atomic(data, at: file(next)); updated.append(next)
+                try atomic(data, at: file(next)); updated.append(next); prepared.append(next)
             }
-            try commit(updated, scope: first.scope, sensorKey: sensorKey)
+            try Task.checkCancellation()
+            // Decode/encode files outside the plan lock. Only publishing the new
+            // index shares the sensor write transaction; unlink obsolete files afterward.
+            committed = try authorize {
+                try commit(updated, scope: first.scope, sensorKey: sensorKey)
+            }
+            if !committed { return }
             for entry in expired { try? FileManager.default.removeItem(at: file(entry)) }
         }
     }
     public func remove(scope: String, sensor: String) throws {
         try open()
         previews.remove(scope: scope, sensor: sensor)
-        let sensorKey = hash(sensor)
+        let sensorKey = hash(sensor.uppercased())
         let current = try entries(scope: scope, sensorKey: sensorKey)
         try commit([], scope: scope, sensorKey: sensorKey)
         for entry in current { try? FileManager.default.removeItem(at: file(entry)) }
@@ -354,7 +370,7 @@ public final class CloudHistoryPreviewStore: @unchecked Sendable {
     public func prune(sensor: String, before cutoff: Int64) { discard(sensor: sensor, scope: nil, cutoff: cutoff) }
     private func discard(sensor: String, scope: String?, cutoff: Int64?) {
         diskLock.lock(); defer { diskLock.unlock() }
-        let sensor = hash(sensor)
+        let sensor = hash(sensor.uppercased())
         func matches(_ item: Snapshot) -> Bool {
             item.sensor == sensor && (scope == nil || item.scope == scope)
                 && (cutoff == nil || item.plot.range.lowerBound < cutoff!)

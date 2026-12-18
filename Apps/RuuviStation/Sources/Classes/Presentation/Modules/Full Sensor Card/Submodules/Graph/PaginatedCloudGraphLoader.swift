@@ -25,6 +25,7 @@ final class PaginatedCloudGraphLoader {
     private var contextWindow: CloudGraphViewport.Window?
     private var timer: Timer?
     private var interactionActive = false
+    private var refreshAfterInteraction = false
     private var latestRange: ClosedRange<Double>?
     private var pendingDisplay = false
     private var overviewComplete = false
@@ -54,7 +55,7 @@ final class PaginatedCloudGraphLoader {
         overviewTask?.cancel(); overviewTask = nil
         detailTask?.cancel(); detailTask = nil
         timer?.invalidate(); timer = nil
-        interactionActive = false; pendingDisplay = false; latestRange = nil
+        interactionActive = false; refreshAfterInteraction = false; pendingDisplay = false; latestRange = nil
         refreshPolicy = CloudHistoryStream.Refresh()
         progress(nil)
         if clear { previewKey = nil; holdingPreview = false; viewport = nil; query = nil; currentScope = nil; overviewComplete = false; detailComplete = false }
@@ -105,6 +106,30 @@ final class PaginatedCloudGraphLoader {
         else { fetchOverview(silent: silent, reportFailure: reportFailure) }
     }
 
+    /// Explicit sync must replay local rows even when the cloud archive is complete.
+    /// Keep the current drawing/viewport while replacing only its prepared values.
+    func refreshAfterSync() {
+        guard !interactionActive else { refreshAfterInteraction = true; return }
+        refreshAfterInteraction = false
+        generation = UUID()
+        contextID = UUID(); contextTask?.cancel(); contextTask = nil; contextWindow = nil
+        overviewTask?.cancel(); overviewTask = nil
+        detailTask?.cancel(); detailTask = nil
+        timer?.invalidate(); timer = nil
+        holdingPreview = false; pendingDisplay = false
+        refreshPolicy = CloudHistoryStream.Refresh()
+        if selected == nil, viewport?.isZoomed != true, let query {
+            let now = Int64(clock().timeIntervalSince1970)
+            if now > query.until {
+                self.query = try? CloudGraphQuery(sensors: query.sensors,
+                    since: max(0, now - (query.until - query.since)), until: now, metrics: query.metrics)
+            }
+        }
+        overviewComplete = false; detailComplete = false
+        viewport?.invalidatePreparedContexts()
+        refresh()
+    }
+
     func setInteraction(active: Bool) {
         guard interactionActive != active else { return }
         interactionActive = active
@@ -112,6 +137,7 @@ final class PaginatedCloudGraphLoader {
         // Keep the page producer and its progress alive. Only a changed horizontal
         // window invalidates a request; vertical scrolling does not restart it.
         if !active {
+            if refreshAfterInteraction { refreshAfterSync(); return }
             if let range = latestRange {
                 move(to: range, force: viewport?.pending != nil && detailTask == nil)
             } else if !overviewComplete { fetchOverview() }
@@ -215,7 +241,8 @@ final class PaginatedCloudGraphLoader {
                                                          decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
                                                          refresh: policy,
                                                          local: self.local, previewKey: request == nil ? self.previewKey : nil,
-                                                         load: self.load, decode: decode)
+                                                         load: CloudHistoryStream.scopedLoad(scope: scope,
+                                                             currentScope: self.scope, load: self.load), decode: decode)
                 for try await update in stream {
                     try Task.checkCancellation()
                     guard generation == self.generation else { return }
@@ -374,7 +401,9 @@ private extension PaginatedCloudGraphLoader {
                 if network { CloudHistoryDiagnostics.shared.graph(.prefetch, query: contextQuery) }
                 let stream = CloudHistoryStream.snapshots(query: contextQuery, scope: scope, cache: self.cache, now: self.clock(),
                     decoderKey: self.decoderRevision + "|" + query.metrics.map(\.rawValue).sorted().joined(separator: ","),
-                    refresh: policy, local: self.local, load: self.load, decode: decode)
+                    refresh: policy, local: self.local,
+                    load: CloudHistoryStream.scopedLoad(scope: scope, currentScope: self.scope, load: self.load),
+                    decode: decode)
                 for try await update in stream {
                     try Task.checkCancellation()
                     guard self.generation == generation, self.contextID == id, self.scope() == scope else { return }

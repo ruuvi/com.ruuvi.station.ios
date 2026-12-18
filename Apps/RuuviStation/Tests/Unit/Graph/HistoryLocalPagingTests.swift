@@ -2,6 +2,7 @@
 import Foundation
 import GRDB
 import RuuviOntology
+import RuuviCloud
 import RuuviPersistence
 import XCTest
 
@@ -129,9 +130,110 @@ private final class LocalHistoryDatabase: SQLiteContext, GRDBDatabase {
             try RuuviTagDataSQLite.createTable(in: db)
         }
     }
+    func setHistoryDays(_ days: Int?, sensor: String) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "UPDATE ruuvi_tag_sensors SET maxHistoryDays=? WHERE mac=?", arguments: [days, sensor])
+        }
+    }
     func migrateIfNeeded() {}
     deinit {
         try? dbPool.close()
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+extension HistoryLocalPagingTests {
+    // One scenario checks refusal, preservation, then successful pruning of the same archive.
+    // swiftlint:disable:next function_body_length
+    func testArchivePruningRechecksThePlanAtCommitAndRetainsPreparedFilesOnRefusal() async throws {
+        let fixture = try LocalHistoryDatabase()
+        let persistence = RuuviPersistenceSQLite(context: fixture)
+        let root = fixture.directory.appendingPathComponent("archive")
+        let cache = CloudHistoryPageCache(directory: root)
+        let sensor = "AA:BB:CC:DD:EE:FF"
+        let now = Date()
+        let old = Int64(now.addingTimeInterval(-400 * 86400).timeIntervalSince1970)
+        let end = Int64(now.timeIntervalSince1970)
+        let cutoff = now.addingTimeInterval(-10 * 86400)
+        try await fixture.dbPool.write { db in
+            try db.execute(sql: """
+                INSERT INTO ruuvi_tag_sensors (id,mac,name,version,isConnectable,isCloudSensor,maxHistoryDays)
+                VALUES (?,?,?,5,0,1,10)
+                """, arguments: [sensor, sensor, "Synthetic"])
+        }
+        let page = CloudHistoryPage(sensor: sensor, measurements: [end, old].map {
+            .init(timestamp: $0, data: "00", rssi: nil)
+        })
+        try await cache.save(page, query: .init(sensor: sensor, since: old, until: end, mode: .sparse),
+                             covered: old...end, scope: "fixture", decoderKey: "v1",
+                             values: [["temperature": 20], ["temperature": 10]])
+        let before = try await cache.candidates(scope: "fixture", sensor: sensor)
+        for days in [1096 as Int?, nil] {
+            try fixture.setHistoryDays(10, sensor: sensor)
+            var checks = 0
+            try await cache.prune(sensor: sensor, before: Int64(cutoff.timeIntervalSince1970)) { mutation in
+                checks += 1
+                if checks == 2 {
+                    // The plan changes after page preparation but before the
+                    // actor can publish its destructive index replacement.
+                    try fixture.setHistoryDays(days, sensor: sensor)
+                }
+                return try persistence.authorizeHistoryPruning(sensor, before: cutoff, mutation: mutation)
+            }
+            XCTAssertEqual(checks, 2)
+            let reopened = CloudHistoryPageCache(directory: root)
+            let entries = try await reopened.candidates(scope: "fixture", sensor: sensor)
+            XCTAssertEqual(entries.map(\.range), before.map(\.range))
+            let retained = try await reopened.read(try XCTUnwrap(entries.first), sensor: sensor)
+            XCTAssertEqual(retained?.page.measurements.map(\.timestamp), [end, old])
+            XCTAssertEqual(retained?.values, [["temperature": 20], ["temperature": 10]])
+            let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
+                .allObjects.compactMap { $0 as? URL }
+            let pages = files.filter { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+            XCTAssertEqual(pages.count, 1,
+                           "A rejected prune must remove only its unpublished replacement files")
+        }
+        try fixture.setHistoryDays(10, sensor: sensor)
+        try await cache.prune(sensor: sensor, before: Int64(cutoff.timeIntervalSince1970)) { mutation in
+            try persistence.authorizeHistoryPruning(sensor, before: cutoff, mutation: mutation)
+        }
+        let entries = try await cache.candidates(scope: "fixture", sensor: sensor)
+        let pruned = try await cache.read(try XCTUnwrap(entries.first), sensor: sensor)
+        XCTAssertEqual(pruned?.page.measurements.map(\.timestamp), [end])
+    }
+}
+
+extension HistoryLocalPagingTests {
+    func testArchiveCommitIsSerializedWithConcurrentPlanWrites() async throws {
+        let fixture = try LocalHistoryDatabase()
+        let persistence = RuuviPersistenceSQLite(context: fixture)
+        let sensor = "AA:BB:CC:DD:EE:FF"
+        try await fixture.dbPool.write { db in
+            try db.execute(sql: """
+                INSERT INTO ruuvi_tag_sensors (id,mac,name,version,isConnectable,isCloudSensor,maxHistoryDays)
+                VALUES (?,?,?,5,0,1,10)
+                """, arguments: [sensor, sensor, "Synthetic"])
+        }
+        let started = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let writer = DispatchQueue(label: "history-prune-test-plan-update")
+        let accepted = try persistence.authorizeHistoryPruning(sensor, before: Date().addingTimeInterval(-11 * 86400)) {
+            writer.async {
+                started.signal()
+                defer { finished.signal() }
+                do { try fixture.setHistoryDays(1096, sensor: sensor) } catch {
+                    XCTFail("Synthetic plan update failed: \(error)")
+                }
+            }
+            XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+            XCTAssertEqual(finished.wait(timeout: .now() + 0.05), .timedOut,
+                           "Plan changes must wait until the authorized archive mutation has finished")
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+        let days = try await fixture.dbPool.read { db in
+            try Int.fetchOne(db, sql: "SELECT maxHistoryDays FROM ruuvi_tag_sensors WHERE mac=?", arguments: [sensor])
+        }
+        XCTAssertEqual(days, 1096)
     }
 }

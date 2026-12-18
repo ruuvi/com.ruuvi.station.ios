@@ -74,3 +74,39 @@ final class HistoryRetentionTests: XCTestCase {
         XCTAssertEqual(untouched.first?.lower, 0)
     }
 }
+
+extension HistoryRetentionTests {
+    func testLowercaseSensorPrunesTheCanonicalRawArchiveAndBothPreviewCaches() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let sensor = "AA:BB:CC:DD:EE:FF"
+        let query = try CloudGraphQuery(sensors: [sensor], since: 100, until: 200, metrics: [.temperature])
+        let page = CloudHistoryPage(sensor: sensor, measurements: [200, 100].map {
+            .init(timestamp: Int64($0), data: "00", rssi: nil)
+        })
+        try await cache.save(page, query: .init(sensor: sensor, since: 100, until: 200, mode: .sparse),
+                             covered: 100...200, scope: "fixture", decoderKey: "v1",
+                             values: [["temperature": 20], ["temperature": 10]])
+        var sampler = CloudHistorySampler(query: query)
+        sampler.addPage([(100, [.temperature: 10]), (200, [.temperature: 20])])
+        var series = sampler.series; series.loadedRanges = [100...200]
+        cache.previews.save(scope: "fixture", key: "preview", series: series)
+        try await cache.prune(sensor: sensor.lowercased(), before: 150)
+        let entries = try await cache.candidates(scope: "fixture", sensor: sensor.lowercased())
+        let entry = try XCTUnwrap(entries.first)
+        let trimmed = try await cache.read(entry, sensor: sensor.lowercased())
+        XCTAssertEqual(entry.range, 150...200)
+        XCTAssertEqual(trimmed?.page.measurements.map(\.timestamp), [200])
+        XCTAssertEqual(trimmed?.values, [["temperature": 20]])
+        let warmPreview = cache.previews.peek(scope: "fixture", key: "preview", query: query)
+        XCTAssertEqual(warmPreview?.samples(.temperature).map(\.timestamp), [200])
+        let reopened = CloudHistoryPageCache(directory: root)
+        let diskPreview = reopened.previews.read(scope: "fixture", key: "preview", query: query)
+        XCTAssertEqual(diskPreview?.samples(.temperature).map(\.timestamp), [200])
+        try await reopened.prune(sensor: sensor.lowercased(), before: 201)
+        let empty = try await reopened.candidates(scope: "fixture", sensor: sensor)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertNil(reopened.previews.peek(scope: "fixture", key: "preview", query: query))
+    }
+}

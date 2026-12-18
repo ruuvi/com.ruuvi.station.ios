@@ -69,6 +69,11 @@ public struct CloudGraphViewport: Sendable {
         return true
     }
 
+    public mutating func invalidatePreparedContexts() {
+        contexts.removeAll()
+        detailWindow = nil
+    }
+
     public mutating func retainContext(_ series: CloudGraphSeries) {
         guard series.sensor == overview.sensor, series.history != nil else { return }
         contexts.removeAll { $0.since == series.since && $0.until == series.until }
