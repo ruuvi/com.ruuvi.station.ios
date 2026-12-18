@@ -7,5 +7,7 @@ public protocol BackgroundProcessService {
 }
 
 public extension BackgroundProcessService {
-    func pruneIfNeeded() {}
+    func pruneIfNeeded() {
+        // Services without foreground pruning ignore this hook; BackgroundProcessServiceiOS13 implements it.
+    }
 }

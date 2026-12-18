@@ -55,11 +55,17 @@ public protocol RuuviLocalFlags {
 public extension RuuviLocalFlags {
     var useHistoryDurationPresets: Bool {
         get { true }
-        set { }
+        set {
+            // This fallback has no storage; RuuviLocalFlagsUserDefaults persists changes in the app.
+            _ = newValue
+        }
     }
 
     var cloudHistoryAggregation: Bool {
         get { false }
-        set { }
+        set {
+            // This fallback has no storage; RuuviLocalFlagsUserDefaults persists changes in the app.
+            _ = newValue
+        }
     }
 }
