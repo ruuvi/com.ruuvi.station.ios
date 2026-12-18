@@ -22,10 +22,14 @@ shown first; new pages extend the plots while the existing Sync control shows
 Downloading (X%). Unloaded gaps have separate datasets, so they
 are not joined by a line or fill. Statistics retain dimmed prior values while a window changes, then show dimmed
 partial raw-reading statistics until coverage is complete. An empty response is valid coverage of an empty
-period; a network error never counts as successful empty history.
+period; a network error never counts as successful empty history. Zoom detail also
+appears page by page and remains visible if a later page fails. Active gestures
+still defer chart replacement until the interaction ends.
 
 Requests use `limit=1500`, `sort=desc`, and explicit `mode=sparse` or `mode=dense`.
-Recent dense history is requested first, followed by older sparse history. The
+Recent dense history is requested first, followed by older sparse history. Cached
+overlaps prefer the newer fetch, with dense mode only breaking equal-time ties;
+an authoritative empty refresh also replaces older readings in that interval. The
 24-hour boundary is fixed for each stream. Separate modes avoid the current
 mixed-mode API's pagination hole. The next upper bound is the oldest returned
 whole-second timestamp minus one. A short page does **not** end pagination:
@@ -130,7 +134,9 @@ Archive pruning checks the current allowance again when publishing each replacem
 with sensor plan writes by a SQLite writer transaction. An intervening upgrade,
 unknown plan or removed sensor prevents that commit; unpublished replacement
 files are discarded and the original archive remains intact. Page preparation
-and obsolete-file cleanup stay outside the transaction. Partial cache pages retain
+and obsolete-file cleanup stay outside the transaction. Preview files are also
+decoded, trimmed and staged before taking the writer lock; authorization only
+publishes those files and their prepared in-memory replacements. Partial cache pages retain
 aligned readings/prepared values and valid coverage. The latest-value table stays intact. Archives are retained across navigation and app restart. Server retention and authorization still apply.
 
 The hostless `RuuviHistoryRetentionTests` simulator suite passed six tests on
@@ -158,8 +164,9 @@ and unchanged graph, duration and sync-slot bounds at widths 320, 390 and 844.
 
 Graphs and exports use the same descending merge: cloud wins equal whole-second
 timestamps; local-only seconds remain. Local SQLite reads use 1,500-row keyset
-pages ordered by `(date, rowid)`, with separate indexed MAC/LUID lanes that do not
-duplicate a record matching both identities. An explicit additive migration
+pages ordered by `(date, rowid)`. Each indexed MAC/LUID lane reads at most one
+page before the combined result is deduplicated and limited again. Matching both
+identities therefore neither duplicates a record nor repeatedly scans older rows. An explicit additive migration
 installs `(mac, date)` and `(luid, date)` indexes. Migration failure preserves the
 database instead of deleting measurements to retry the migration.
 

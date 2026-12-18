@@ -124,8 +124,9 @@ public actor CloudHistoryPageCache {
         try open()
         return try entries(scope: scope, sensorKey: hash(sensor.uppercased()))
             .filter { now.timeIntervalSince($0.created) >= -60 }.sorted {
-            if $0.mode != $1.mode { return $0.mode == .dense }
-            return $0.created > $1.created
+            // A later authoritative refresh wins even if the 24-hour split changed its mode.
+            if $0.created != $1.created { return $0.created > $1.created }
+            return $0.mode == .dense && $1.mode != .dense
         }
     }
     public func isFresh(_ entry: Entry, since date: Date) -> Bool { entry.created >= date }
@@ -220,7 +221,7 @@ public actor CloudHistoryPageCache {
         try open()
         let sensor = sensor.uppercased()
         let sensorKey = hash(sensor)
-        guard try authorize({ previews.prune(sensor: sensor, before: cutoff) }) else { return }
+        guard try previews.prune(sensor: sensor, before: cutoff, authorize: authorize) else { return }
         let scopes = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
         for scopeDirectory in scopes where (try scopeDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
             let directory = scopeDirectory.appendingPathComponent(sensorKey, isDirectory: true)
@@ -366,40 +367,82 @@ public final class CloudHistoryPreviewStore: @unchecked Sendable {
         } catch { /* Retain the in-memory preview if the disk is full. */ }
         remember(item)
     }
-    public func remove(scope: String, sensor: String) { discard(sensor: sensor, scope: hash(scope), cutoff: nil) }
-    public func prune(sensor: String, before cutoff: Int64) { discard(sensor: sensor, scope: nil, cutoff: cutoff) }
-    private func discard(sensor: String, scope: String?, cutoff: Int64?) {
+    public func remove(scope: String, sensor: String) {
+        _ = try? discard(sensor: sensor, scope: hash(scope), cutoff: nil) { try $0(); return true }
+    }
+    public func prune(sensor: String, before cutoff: Int64) {
+        _ = try? prune(sensor: sensor, before: cutoff) { try $0(); return true }
+    }
+    func prune(sensor: String, before cutoff: Int64,
+               authorize: (_ mutation: () throws -> Void) throws -> Bool) throws -> Bool {
+        try discard(sensor: sensor, scope: nil, cutoff: cutoff, authorize: authorize)
+    }
+    private struct DiscardPlan {
+        var memory: [(key: String, snapshot: Snapshot?)] = []
+        var files: [(destination: URL, prepared: URL?)] = []
+    }
+    private func discard(sensor: String, scope: String?, cutoff: Int64?,
+                         authorize: (_ mutation: () throws -> Void) throws -> Bool) throws -> Bool {
+        // Take the preview lock before the database writer lock. File reads,
+        // decoding, trimming and staging all finish before authorization begins.
         diskLock.lock(); defer { diskLock.unlock() }
-        let sensor = hash(sensor.uppercased())
+        let plan = prepareDiscard(sensor: hash(sensor.uppercased()), scope: scope, cutoff: cutoff)
+        defer { for file in plan.files { if let url = file.prepared { try? FileManager.default.removeItem(at: url) } } }
+        return try authorize {
+            memoryLock.lock()
+            for item in plan.memory { memory[item.key] = item.snapshot }
+            recent.removeAll { memory[$0] == nil }
+            memoryLock.unlock()
+            for file in plan.files {
+                if let prepared = file.prepared {
+                    do {
+                        _ = try FileManager.default.replaceItemAt(file.destination, withItemAt: prepared)
+                    } catch { try? FileManager.default.removeItem(at: file.destination) }
+                } else { try? FileManager.default.removeItem(at: file.destination) }
+            }
+        }
+    }
+    private func prepareDiscard(sensor: String, scope: String?, cutoff: Int64?) -> DiscardPlan {
         func matches(_ item: Snapshot) -> Bool {
             item.sensor == sensor && (scope == nil || item.scope == scope)
                 && (cutoff == nil || item.plot.range.lowerBound < cutoff!)
         }
-        func retained(_ item: Snapshot) -> Snapshot? {
-            guard let cutoff, item.plot.range.upperBound >= cutoff else { return nil }
-            let range = cutoff...item.plot.range.upperBound
-            let plot = CloudHistoryPlot(range: range,
-                samples: item.plot.samples.mapValues { $0.filter { $0.timestamp >= cutoff } },
-                totals: [:], counts: [:], statisticsPartial: true)
-            return Snapshot(key: item.key, scope: item.scope, sensor: item.sensor, plot: plot,
-                coverage: item.coverage.compactMap { $0.upperBound >= cutoff ? max(cutoff, $0.lowerBound)...$0.upperBound : nil })
+        var plan = DiscardPlan()
+        memoryLock.lock(); let snapshots = memory; memoryLock.unlock()
+        for (key, item) in snapshots where matches(item) {
+            plan.memory.append((key, retained(item, after: cutoff)))
         }
-        memoryLock.lock()
-        for key in Array(memory.keys) { if let item = memory[key], matches(item) { memory[key] = retained(item) } }
-        recent.removeAll { memory[$0] == nil }
-        memoryLock.unlock()
         let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        // Recover disposable staging files left by an interrupted prune.
+        for file in files where file.pathExtension == "prune" { try? FileManager.default.removeItem(at: file) }
         for file in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix(sensor + ".") {
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
-            if size > 2 * 1024 * 1024 { try? FileManager.default.removeItem(at: file); continue }
-            guard let data = try? Data(contentsOf: file), let item = try? JSONDecoder().decode(Snapshot.self, from: data) else {
-                try? FileManager.default.removeItem(at: file); continue
+            guard size <= 2 * 1024 * 1024, let data = try? Data(contentsOf: file),
+                  let item = try? JSONDecoder().decode(Snapshot.self, from: data) else {
+                plan.files.append((file, nil)); continue
             }
             guard matches(item) else { continue }
-            if let clipped = retained(item), let encoded = try? JSONEncoder().encode(clipped) {
-                do { try encoded.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen]) }
-                catch { try? FileManager.default.removeItem(at: file) }
-            } else { try? FileManager.default.removeItem(at: file) }
+            plan.files.append((file, stage(retained(item, after: cutoff))))
         }
+        return plan
+    }
+    private func stage(_ item: Snapshot?) -> URL? {
+        guard let item, let encoded = try? JSONEncoder().encode(item) else { return nil }
+        let file = root.appendingPathComponent(UUID().uuidString + ".prune")
+        do {
+            try encoded.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+            return file
+        } catch { try? FileManager.default.removeItem(at: file); return nil }
+    }
+    private func retained(_ item: Snapshot, after cutoff: Int64?) -> Snapshot? {
+        guard let cutoff, item.plot.range.upperBound >= cutoff else { return nil }
+        let range = cutoff...item.plot.range.upperBound
+        let plot = CloudHistoryPlot(range: range,
+            samples: item.plot.samples.mapValues { $0.filter { $0.timestamp >= cutoff } },
+            totals: [:], counts: [:], statisticsPartial: true)
+        return Snapshot(key: item.key, scope: item.scope, sensor: item.sensor, plot: plot,
+            coverage: item.coverage.compactMap {
+                $0.upperBound >= cutoff ? max(cutoff, $0.lowerBound)...$0.upperBound : nil
+            })
     }
 }

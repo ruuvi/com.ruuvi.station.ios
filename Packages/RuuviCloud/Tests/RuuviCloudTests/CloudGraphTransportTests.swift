@@ -3,6 +3,8 @@
 #endif
 @testable import RuuviCloud
 import XCTest
+import RuuviLocal
+import RuuviOntology
 #if canImport(RuuviUser)
 import RuuviUser
 #if canImport(RuuviCloudPure)
@@ -10,6 +12,7 @@ import RuuviCloudPure
 #endif
 #endif
 
+@available(iOS 15.0, macOS 12.0, *)
 final class CloudGraphTransportTests: XCTestCase {
     private let sensor = "AA:BB:CC:DD:EE:FF"
     private var session: URLSession!
@@ -100,6 +103,24 @@ final class CloudGraphTransportTests: XCTestCase {
     }
 
     #if canImport(RuuviUser)
+    func testCanonicalProxyRestoresEachQuerySensorInBothGraphFormats() async throws {
+        let user = GraphSessionUser(); user.login(apiKey: "synthetic-account")
+        let api = RuuviCloudApiURLSession(baseUrl: URL(string: "https://cloud.example.invalid")!, graphSession: session)
+        let local = "00:00:00:DD:EE:FF"
+        let ids = GraphLocalIDs(original: local, canonical: sensor)
+        let proxy = RuuviCloudCanonicalProxy(cloud: RuuviCloudPure(api: api, user: user, pool: nil), localIDs: ids)
+        for compact in [false, true] {
+            let fixture = try response(compact: compact)
+            GraphMockProtocol.handler = { _ in (200, [:], fixture) }
+            let query = try CloudGraphQuery(sensors: [local], since: 100, until: 200,
+                                            metrics: [.temperature], compact: compact)
+            let result = try await proxy.loadGraph(query)
+            XCTAssertNoThrow(try query.validate(result))
+            XCTAssertEqual(result.series.map(\.sensor), [local])
+            XCTAssertEqual(result.series.first?.samples(.temperature).first?.value, 22)
+        }
+    }
+
     func testCurrentCloudClientRejectsResultsFromThePreviousAccount() async throws {
         let user = GraphSessionUser()
         user.login(apiKey: "synthetic-first-account")
@@ -299,3 +320,19 @@ private final class GraphSessionUser: RuuviUser {
     func logout() { lock.lock(); key = nil; lock.unlock() }
 }
 #endif
+
+private final class GraphLocalIDs: RuuviLocalIDs {
+    let original: String
+    let canonical: String
+    init(original: String, canonical: String) { self.original = original; self.canonical = canonical }
+    func fullMac(for mac: MACIdentifier) -> MACIdentifier? { mac.value == original ? canonical.mac : nil }
+    func originalMac(for fullMac: MACIdentifier) -> MACIdentifier? { fullMac.value == canonical ? original.mac : nil }
+    func mac(for luid: LocalIdentifier) -> MACIdentifier? { nil }
+    func luid(for mac: MACIdentifier) -> LocalIdentifier? { nil }
+    func extendedLuid(for mac: MACIdentifier) -> LocalIdentifier? { nil }
+    func set(mac: MACIdentifier, for luid: LocalIdentifier) { /* Fixed fixture mapping. */ }
+    func set(luid: LocalIdentifier, for mac: MACIdentifier) { /* Fixed fixture mapping. */ }
+    func set(extendedLuid: LocalIdentifier, for mac: MACIdentifier) { /* Fixed fixture mapping. */ }
+    func set(fullMac: MACIdentifier, for mac: MACIdentifier) { /* Fixed fixture mapping. */ }
+    func removeFullMac(for mac: MACIdentifier) { /* Fixed fixture mapping. */ }
+}

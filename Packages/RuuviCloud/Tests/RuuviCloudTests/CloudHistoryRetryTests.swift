@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 
+@available(iOS 15.0, macOS 12.0, *)
 final class CloudHistoryRetryTests: XCTestCase {
     private func query() throws -> CloudHistoryPageQuery {
         try CloudHistoryPageQuery(sensor: "AA:BB:CC:DD:EE:FF", since: 100, until: 200, mode: .sparse)

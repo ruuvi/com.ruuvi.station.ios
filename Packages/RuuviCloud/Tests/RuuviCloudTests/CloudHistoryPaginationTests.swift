@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 
+@available(iOS 15.0, macOS 12.0, *)
 final class CloudHistoryPaginationTests: XCTestCase {
     private let sensor = "AA:BB:CC:DD:EE:FF"
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
@@ -303,5 +304,72 @@ extension CloudHistoryPaginationTests {
         XCTAssertLessThanOrEqual(files.count, 64)
         for file in files { try Data("broken".utf8).write(to: file) }
         XCTAssertNil(CloudHistoryPageCache(directory: root).previews.read(scope: "account-prod", key: "key:65", query: query))
+    }
+}
+
+extension CloudHistoryPaginationTests {
+    func testNewSparseRefreshReplacesOlderDenseValuesForGraphAndExport() async throws {
+        for empty in [false, true] {
+            let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+            let cache = CloudHistoryPageCache(directory: root)
+            let dense = try CloudHistoryPageQuery(sensor: sensor, since: 100, until: 300, mode: .dense)
+            let old = [300, 250, 200, 150, 100].map {
+                CloudHistoryPage.Reading(timestamp: Int64($0), data: "0A", rssi: nil)
+            }
+            try await cache.save(.init(sensor: sensor, measurements: old), query: dense, covered: 100...300,
+                                 scope: "freshness", now: Date(timeIntervalSince1970: 1000))
+            let sparse = try CloudHistoryPageQuery(sensor: sensor, since: 140, until: 220, mode: .sparse)
+            let updated: [CloudHistoryPage.Reading] = empty ? [] : [.init(timestamp: 200, data: "16", rssi: nil)]
+            try await cache.save(.init(sensor: sensor, measurements: updated), query: sparse, covered: 140...220,
+                                 scope: "freshness", now: Date(timeIntervalSince1970: 2000))
+            let query = try CloudGraphQuery(sensors: [sensor], since: 100, until: 300, metrics: [.temperature])
+            let load: CloudHistoryStream.Load = { _ in
+                XCTFail("Complete archive must not download"); throw CancellationError()
+            }
+            var result: CloudHistoryProgress?
+            for try await update in CloudHistoryStream.snapshots(query: query, scope: "freshness", cache: cache,
+                load: load, decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] }) { result = update }
+            let expected: [Int64] = empty ? [100, 250, 300] : [100, 200, 250, 300]
+            XCTAssertEqual(result?.series.samples(.temperature).map(\.timestamp), expected)
+            XCTAssertEqual(result?.series.statistics(.temperature)?.max, empty ? 10 : 22)
+            var exported: [CloudHistoryPage.Reading] = []
+            try await CloudHistoryPageReader.read(query: query, scope: "freshness", cache: cache,
+                load: load, consume: { page, _ in exported += page.measurements })
+            XCTAssertEqual(exported.map(\.timestamp).sorted(), expected)
+            XCTAssertEqual(exported.first { $0.timestamp == 200 }?.data, empty ? nil : "16")
+        }
+    }
+
+    func testPreviewPruningStagesBeforeAuthorizationAndPreservesFilesWhenDenied() async throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let query = try CloudGraphQuery(sensors: [sensor], since: 100, until: 200, metrics: [.temperature])
+        var sampler = CloudHistorySampler(query: query)
+        sampler.addPage([(100, [.temperature: 10]), (200, [.temperature: 20])])
+        var series = sampler.series; series.loadedRanges = [100...200]
+        cache.previews.save(scope: "preview", key: "plot", series: series)
+        let folder = root.appendingPathComponent("previews")
+        let original = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil).first)
+        let bytes = try Data(contentsOf: original)
+        for allowed in [false, true] {
+            try await cache.prune(sensor: sensor, before: 150) { mutation in
+                let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                XCTAssertEqual(files.filter { $0.pathExtension == "prune" }.count, 1,
+                               "Encoding/writing must finish before taking the database lock")
+                XCTAssertEqual(try Data(contentsOf: original), bytes,
+                               "Preparation must not publish before authorization")
+                if allowed { try mutation() }
+                return allowed
+            }
+            let expected: [Int64] = allowed ? [200] : [100, 200]
+            let memory = cache.previews.peek(scope: "preview", key: "plot", query: query)
+            XCTAssertEqual(memory?.samples(.temperature).map(\.timestamp), expected)
+            let reopened = CloudHistoryPageCache(directory: root).previews.read(
+                scope: "preview", key: "plot", query: query)
+            XCTAssertEqual(reopened?.samples(.temperature).map(\.timestamp), expected)
+            let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            XCTAssertTrue(files.allSatisfy { $0.pathExtension == "json" }, "No staged files should remain")
+        }
     }
 }

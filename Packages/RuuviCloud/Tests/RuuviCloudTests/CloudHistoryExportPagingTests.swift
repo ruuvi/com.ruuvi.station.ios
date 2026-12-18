@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 
+@available(iOS 15.0, macOS 12.0, *)
 final class CloudHistoryExportPagingTests: XCTestCase {
     private let sensor = "AA:BB:CC:DD:EE:FF"
 

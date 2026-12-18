@@ -208,17 +208,25 @@ public class RuuviPersistenceSQLite: RuuviPersistence, DatabaseService, HistoryP
                         let luid: String = sensor["luid"] ?? id
                         let upper = min(to, before?.date ?? to)
                         let rowID = before?.rowID ?? Int64.max
+                        // Bound each indexed identity lookup before deduplicating. Filtering
+                        // MAC duplicates in the LUID scan would revisit all older rows per page.
                         let sql = """
-                        SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
-                        WHERE mac = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
-                        UNION ALL
-                        SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
-                        WHERE luid = ? AND (mac IS NULL OR mac != ?) AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
+                        WITH mac_page AS (
+                            SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
+                            WHERE mac = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
+                            ORDER BY date DESC, history_row_id DESC LIMIT ?
+                        ), luid_page AS (
+                            SELECT rowid AS history_row_id, * FROM ruuvi_tag_sensor_records
+                            WHERE luid = ? AND date >= ? AND date <= ? AND (date < ? OR rowid < ?)
+                            ORDER BY date DESC, history_row_id DESC LIMIT ?
+                        )
+                        SELECT * FROM mac_page UNION SELECT * FROM luid_page
                         ORDER BY date DESC, history_row_id DESC LIMIT ?
                         """
                         let bound = min(1500, max(1, limit))
-                        let rows = try Row.fetchAll(db, sql: sql, arguments: [mac, from, upper, upper, rowID,
-                            luid, mac, from, upper, upper, rowID, bound])
+                        let rows = try Row.fetchAll(db, sql: sql, arguments: [mac, from, upper, upper, rowID, bound,
+                            luid, from, upper, upper, rowID, bound, bound,
+                        ])
                         let records = try rows.map { try Record(row: $0).any }
                         let next = rows.count == bound ? rows.last.map {
                             HistoryRecordCursor(date: $0["date"], rowID: $0["history_row_id"])

@@ -34,7 +34,19 @@ public final class RuuviCloudCanonicalProxy: RuuviCloud {
             sensors: query.sensors.map { canonical($0.mac).value },
             since: query.since, until: query.until, metrics: query.metrics, compact: query.format == "columns"
         )
-        return try await cloud.loadGraph(canonicalQuery)
+        let response = try await cloud.loadGraph(canonicalQuery)
+        try canonicalQuery.validate(response)
+        let originals = Dictionary(uniqueKeysWithValues: zip(canonicalQuery.sensors, query.sensors))
+        let series = response.series.map { item -> CloudGraphSeries in
+            var restored = CloudGraphSeries(sensor: originals[item.sensor]!, name: item.name,
+                since: item.since, until: item.until, resolutionSeconds: item.resolutionSeconds,
+                offsetTemperature: item.offsetTemperature, offsetHumidity: item.offsetHumidity,
+                offsetPressure: item.offsetPressure, points: item.points)
+            restored.loadedRanges = item.loadedRanges
+            restored.history = item.history
+            return restored
+        }
+        return CloudGraphResponse(series: series, maxPoints: response.maxPoints, targetPoints: response.targetPoints)
     }
 
     public func requestCode(email: String) -> Future<String?, RuuviCloudError> {

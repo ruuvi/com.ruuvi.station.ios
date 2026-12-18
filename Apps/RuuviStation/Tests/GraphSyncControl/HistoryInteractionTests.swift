@@ -291,3 +291,66 @@ private actor BufferedHistorySource {
         return CloudHistoryPage(sensor: query.sensor, measurements: Array(rows))
     }
 }
+
+extension HistoryInteractionTests {
+    func testDetailPagesAppearBeforeCompletionAndSurviveALaterFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = PartialDetailHistorySource()
+        var emitted: [CloudGraphViewport] = []
+        var errors = 0
+        let loader = PaginatedCloudGraphLoader(load: { try await source.load($0) }, scope: { "partial-detail" },
+            cache: .init(directory: root, maximumBytes: 0),
+            changed: { view, _ in emitted.append(view) }, progress: { _ in },
+            failed: { _, _ in errors += 1 }, isVisible: { true })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature],
+                     decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] })
+        await eventually { loader.viewport?.historyLoading == false }
+        let end = Double(try XCTUnwrap(loader.viewport?.timeline.until))
+        let range = (end - 1800)...(end - 600)
+        loader.move(to: range)
+        await eventually { loader.viewport?.detail?.samples(.temperature).isEmpty == false }
+        let detail = try XCTUnwrap(loader.viewport?.detail)
+        XCTAssertNotNil(loader.viewport?.pending)
+        XCTAssertTrue(loader.viewport?.historyLoading == true)
+        XCTAssertTrue(emitted.contains { $0.pending != nil && $0.detail?.samples(.temperature).isEmpty == false })
+        XCTAssertEqual(detail.samples(.temperature).map(\.value), Array(repeating: 20, count: 6))
+        let visible = loader.viewport?.visible
+        await source.failRemainingPage()
+        await eventually { errors == 1 }
+        XCTAssertEqual(loader.viewport?.detail?.samples(.temperature).map(\.timestamp),
+                       detail.samples(.temperature).map(\.timestamp))
+        XCTAssertEqual(loader.viewport?.visible, visible)
+        XCTAssertTrue(loader.viewport?.historyFailed == true)
+        XCTAssertNil(loader.viewport?.pending)
+        emitted.removeAll()
+        loader.refresh()
+        await eventually { errors == 2 }
+        XCTAssertTrue(emitted.allSatisfy {
+            $0.detail?.samples(.temperature).map(\.timestamp) == detail.samples(.temperature).map(\.timestamp)
+        }, "A retry without any downloaded coverage must retain the previously plotted detail")
+    }
+}
+
+private actor PartialDetailHistorySource {
+    var calls = 0
+    var failRemaining = false
+    func failRemainingPage() { failRemaining = true }
+    func load(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+        calls += 1
+        if calls == 1 {
+            return .init(sensor: query.sensor, measurements: [query.until, query.since].map {
+                .init(timestamp: $0, data: "0A", rssi: nil)
+            })
+        }
+        if calls == 2 {
+            let times = stride(from: query.until, through: query.until - 300, by: -60)
+            return .init(sensor: query.sensor, measurements: times.map {
+                .init(timestamp: $0, data: "14", rssi: nil)
+            })
+        }
+        while !failRemaining { try await Task.sleep(nanoseconds: 10_000_000) }
+        throw CloudGraphError.http(status: 404, retryAfter: nil)
+    }
+}

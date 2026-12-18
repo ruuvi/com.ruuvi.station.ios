@@ -294,11 +294,14 @@ final class PaginatedCloudGraphLoader {
         }
         let series = silent ? previous.map { update.series.preservingLoadedHistory($0) } ?? update.series : update.series
         if let request {
-            if !update.complete {
+            if !update.complete, series.loadedRanges?.isEmpty == true {
+                // A request-start notification has no replacement data yet.
                 viewport?.historyLoading = true
                 progress(update.downloading ? update.completedFraction : nil)
                 return true
             }
+            // Publish loaded detail ranges progressively. The viewport retains
+            // overview data elsewhere, and gestures still defer chart replacement below.
             guard viewport?.accept(series, for: request, complete: update.complete) == true else { return false }
             detailComplete = update.complete
         } else {

@@ -1,6 +1,7 @@
 @testable import RuuviContext
 import Foundation
 import GRDB
+import SQLite3
 import RuuviOntology
 import RuuviCloud
 import RuuviPersistence
@@ -120,11 +121,21 @@ private final class LocalHistoryDatabase: SQLiteContext, GRDBDatabase {
     let dbPath: String
     let directory: URL
     var database: GRDBDatabase { self }
-    init() throws {
+    init(work: HistoryQueryWork? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         dbPath = directory.appendingPathComponent("history.sqlite").path
-        dbPool = try DatabasePool(path: dbPath)
+        var configuration = Configuration()
+        if let work {
+            configuration.prepareDatabase { db in
+                sqlite3_progress_handler(db.sqliteConnection, 1000, { context in
+                    guard let context else { return 0 }
+                    Unmanaged<HistoryQueryWork>.fromOpaque(context).takeUnretainedValue().increment()
+                    return 0
+                }, Unmanaged.passUnretained(work).toOpaque())
+            }
+        }
+        dbPool = try DatabasePool(path: dbPath, configuration: configuration)
         try dbPool.write { db in
             try RuuviTagSQLite.createTable(in: db)
             try RuuviTagDataSQLite.createTable(in: db)
@@ -236,4 +247,52 @@ extension HistoryLocalPagingTests {
         }
         XCTAssertEqual(days, 1096)
     }
+}
+
+extension HistoryLocalPagingTests {
+    func testPagingBothIdentitiesDoesNotRescanAllOlderDuplicateRows() async throws {
+        let work = HistoryQueryWork()
+        let fixture = try LocalHistoryDatabase(work: work)
+        let persistence = RuuviPersistenceSQLite(context: fixture)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let count = 30_000
+        try await fixture.dbPool.write { db in
+            try db.execute(sql: """
+                INSERT INTO ruuvi_tag_sensors (id,mac,luid,name,version,isConnectable) VALUES (?,?,?,?,?,?)
+                """,
+                           arguments: ["fixture", "AA:BB:CC:DD:EE:FF", "fixture-luid", "Synthetic", 5, false])
+            try db.execute(sql: """
+                WITH RECURSIVE sequence(value) AS (VALUES(0) UNION ALL SELECT value+1 FROM sequence WHERE value < ?)
+                INSERT INTO ruuvi_tag_sensor_records
+                (id,ruuviTagId,mac,luid,date,source,version,measurementSequenceNumber,
+                 temperatureOffset,humidityOffset,pressureOffset)
+                SELECT 'row-'||value,'fixture','AA:BB:CC:DD:EE:FF','fixture-luid',
+                       strftime('%Y-%m-%d %H:%M:%f', ? + value, 'unixepoch'),?,5,value,0,0,0 FROM sequence
+                """, arguments: [count - 1, start.timeIntervalSince1970,
+                                 RuuviTagSensorRecordSource.advertisement.rawValue,
+                ])
+            try SQLiteGRDBDatabase.installHistoryReadIndexes(in: db)
+        }
+        var cursor: HistoryRecordCursor?
+        for index in 0..<4 {
+            work.reset()
+            let page = try await persistence.historyPage("fixture-luid", from: start,
+                to: start.addingTimeInterval(Double(count)), before: cursor, limit: 64)
+            let upper = count - 64 * index
+            XCTAssertEqual(page.records.compactMap(\.measurementSequenceNumber),
+                           Array(((upper - 64)..<upper).reversed()))
+            XCTAssertLessThan(work.ticks, 40,
+                              "A 64-row page must not scan 30,000 LUID duplicates (1 tick = 1,000 SQLite steps)")
+            print("Synthetic dual-identity history page: \(work.ticks * 1000) SQLite steps or fewer than 1000 extra")
+            cursor = try XCTUnwrap(page.next)
+        }
+    }
+}
+
+private final class HistoryQueryWork: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var ticks: Int { lock.lock(); defer { lock.unlock() }; return value }
+    func reset() { lock.lock(); value = 0; lock.unlock() }
+    func increment() { lock.lock(); value += 1; lock.unlock() }
 }
