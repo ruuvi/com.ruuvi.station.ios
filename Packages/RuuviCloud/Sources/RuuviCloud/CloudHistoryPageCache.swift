@@ -125,7 +125,8 @@ public actor CloudHistoryPageCache {
         return try entries(scope: scope, sensorKey: hash(sensor.uppercased()))
             .enumerated().filter { now.timeIntervalSince($0.element.created) >= -60 }.sorted {
             // Index order persists the last write when response timestamps tie.
-            let a = $0.element, b = $1.element
+            let a = $0.element
+            let b = $1.element
             if a.created != b.created { return a.created > b.created }
             if a.mode != b.mode { return a.mode == .dense }
             return $0.offset > $1.offset
