@@ -185,7 +185,7 @@ extension CloudHistoryPaginationTests {
         for index: Int64 in 0..<100 {
             let request = try CloudHistoryPageQuery(sensor: sensor, since: index * 60, until: index * 60 + 59, mode: .dense)
             try await cache.save(.init(sensor: sensor, measurements: [.init(timestamp: request.until, data: "00", rssi: nil)]),
-                query: request, covered: request.since...request.until, scope: "fixture")
+                query: request, covered: request.since...request.until, scope: "fixture", now: Date(timeIntervalSince1970: 1000))
         }
         let candidates = try await CloudHistoryPageCache(directory: root).candidates(scope: "fixture", sensor: sensor)
         XCTAssertEqual(candidates.count, 1)
@@ -194,7 +194,7 @@ extension CloudHistoryPaginationTests {
         let original = try await cache.read(first, sensor: sensor)
         XCTAssertEqual(original?.page.measurements.count, 100)
         let request = try CloudHistoryPageQuery(sensor: sensor, since: 60, until: 119, mode: .dense)
-        try await cache.save(.init(sensor: sensor, measurements: []), query: request, covered: 60...119, scope: "fixture")
+        try await cache.save(.init(sensor: sensor, measurements: []), query: request, covered: 60...119, scope: "fixture", now: Date(timeIntervalSince1970: 1000))
         let merged = try await cache.candidates(scope: "fixture", sensor: sensor)
         XCTAssertEqual(merged.count, 1)
         let page = try await cache.read(merged[0], sensor: sensor)
@@ -356,6 +356,34 @@ extension CloudHistoryPaginationTests {
                 load: load, consume: { page, _ in exported += page.measurements })
             XCTAssertEqual(exported.map(\.timestamp).sorted(), expected)
             XCTAssertEqual(exported.first { $0.timestamp == 200 }?.data, empty ? nil : "16")
+        }
+    }
+
+    func testAdjacentPagesKeepFreshnessWhenAnIntermediateResponseArrivesLast() async throws {
+        for empty in [false, true] {
+            let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+            let cache = CloudHistoryPageCache(directory: root)
+            for (bounds, time, data): (ClosedRange<Int64>, Double, String?) in [
+                (100...199, 1000, "01"), (200...299, 3000, empty ? nil : "03"), (200...299, 2000, "02")
+            ] {
+                let query = try CloudHistoryPageQuery(sensor: sensor, since: bounds.lowerBound, until: bounds.upperBound, mode: .dense)
+                let rows = data.map { [CloudHistoryPage.Reading(timestamp: bounds.upperBound, data: $0, rssi: nil)] } ?? []
+                try await cache.save(.init(sensor: sensor, measurements: rows), query: query, covered: bounds,
+                    scope: "compaction-order", now: Date(timeIntervalSince1970: time))
+            }
+            let reopened = CloudHistoryPageCache(directory: root)
+            let query = try CloudGraphQuery(sensors: [sensor], since: 100, until: 299, metrics: [.temperature])
+            let load: CloudHistoryStream.Load = { _ in XCTFail("Stored coverage must be reused"); throw CancellationError() }
+            var exported: [CloudHistoryPage.Reading] = []
+            try await CloudHistoryPageReader.read(query: query, scope: "compaction-order", cache: reopened,
+                load: load, consume: { page, _ in exported += page.measurements })
+            XCTAssertEqual(exported.sorted { $0.timestamp < $1.timestamp }.map(\.data), empty ? ["01"] : ["01", "03"])
+            var result: CloudHistoryProgress?
+            for try await progress in CloudHistoryStream.snapshots(query: query, scope: "compaction-order",
+                options: .init(cache: reopened), load: load, decode: { row, _ in [.temperature: Double(Int(row.data, radix: 16)!)] }) {
+                result = progress
+            }
+            XCTAssertEqual(result?.series.statistics(.temperature)?.max, empty ? 1 : 3)
         }
     }
 

@@ -196,10 +196,11 @@ public actor CloudHistoryPageCache {
         let current = try entries(scope: scope, sensorKey: sensorKey)
         var combined = CachedPage(page: page, decoderKey: decoderKey, values: values)
         var bounds = covered
-        var created = now
+        let created = now
         var replaced = Set(current.filter { $0.mode == query.mode && $0.created <= now && $0.lower >= covered.lowerBound && $0.upper <= covered.upperBound }.map(\.id))
-        // Compact small adjacent delta pages without inventing coverage across a gap.
-        for entry in current.reversed().filter({ $0.mode == query.mode && $0.created <= now && !replaced.contains($0.id) }).prefix(32) {
+        // Only equal response times can share one freshness marker. Combining different
+        // times would let a delayed response replace newer readings or empty coverage.
+        for entry in current.reversed().filter({ $0.mode == query.mode && $0.created == now && !replaced.contains($0.id) }).prefix(32) {
             guard entry.lower <= bounds.upperBound + 1, entry.upper + 1 >= bounds.lowerBound,
                   max(entry.upper, bounds.upperBound) - min(entry.lower, bounds.lowerBound) <= 1096 * 86400,
                   !current.contains(where: { $0.id != entry.id && !replaced.contains($0.id)
@@ -207,7 +208,7 @@ public actor CloudHistoryPageCache {
                   let old = try load(entry, sensor: query.sensor), let joined = merged(old, with: combined, replacing: bounds) else { continue }
             if let maximumBytes, try JSONEncoder().encode(joined).count > maximumBytes { continue }
             combined = joined; bounds = min(bounds.lowerBound, entry.lower)...max(bounds.upperBound, entry.upper)
-            created = min(created, entry.created); replaced.insert(entry.id)
+            replaced.insert(entry.id)
         }
         let data = try JSONEncoder().encode(combined)
         guard data.count <= Self.maximumPageBytes else { throw CloudGraphError.invalid("History page is too large.") }
