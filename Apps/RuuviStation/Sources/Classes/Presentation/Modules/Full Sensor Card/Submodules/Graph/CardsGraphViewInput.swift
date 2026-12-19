@@ -17,6 +17,12 @@ protocol CardsGraphViewInput: ViewInput {
     var showAlertRangeInGraph: Bool { get set }
     var viewIsVisible: Bool { get }
     var graphIsVisibleForUser: Bool { get }
+    func setExportInProgress(_ exporting: Bool)
+    func setCloudHistoryProgress(_ fraction: Double?)
+    func setCloudHistoryLimit(hours: Int?)
+    func setHistoryDurationPresets(enabled: Bool)
+    func setChartViewData(from chartViewData: [RuuviGraphViewDataModel], settings: RuuviLocalSettings,
+                          preservingViewport: Bool)
     func resetScrollPosition()
     func showBluetoothDisabled(userDeclined: Bool)
     func setActiveSnapshot(_ snapshot: RuuviTagCardSnapshot?)
@@ -55,4 +61,25 @@ protocol CardsGraphViewInput: ViewInput {
     func showExportSheet(with path: URL)
     func showLongerHistoryDialog()
     func showGraphLongPressTutorialDialog()
+}
+
+extension CardsGraphViewInput {
+    func setExportInProgress(_ _: Bool) {
+        // Views without export UI ignore this optional state; the graph controller implements it.
+    }
+    func setCloudHistoryProgress(_ _: Double?) {
+        // Views without cloud progress UI need no update; the graph controller implements it.
+    }
+    func setCloudHistoryLimit(hours _: Int?) {
+        // Views without a duration menu ignore this limit; the graph controller enforces it.
+    }
+    func setHistoryDurationPresets(enabled _: Bool) {
+        // Views without a duration menu need no preset update; the graph controller implements it.
+    }
+    func setChartViewData(
+        from data: [RuuviGraphViewDataModel], settings: RuuviLocalSettings,
+        preservingViewport _: Bool
+    ) {
+        setChartViewData(from: data, settings: settings)
+    }
 }

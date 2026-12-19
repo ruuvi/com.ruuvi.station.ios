@@ -44,4 +44,28 @@ public protocol RuuviLocalFlags {
     /// Maximum number of points used for graph downsampling.
     /// Defaults to 3000.
     var graphDownsampleMaximumPoints: Int { get set }
+
+    /// Enables extended history through the current cloud history API.
+    var cloudHistoryAggregation: Bool { get set }
+
+    /// Uses the production duration presets instead of listing every history day.
+    var useHistoryDurationPresets: Bool { get set }
+}
+
+public extension RuuviLocalFlags {
+    var useHistoryDurationPresets: Bool {
+        get { true }
+        set {
+            // This fallback has no storage; RuuviLocalFlagsUserDefaults persists changes in the app.
+            _ = newValue
+        }
+    }
+
+    var cloudHistoryAggregation: Bool {
+        get { false }
+        set {
+            // This fallback has no storage; RuuviLocalFlagsUserDefaults persists changes in the app.
+            _ = newValue
+        }
+    }
 }

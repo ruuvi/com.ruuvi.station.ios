@@ -56,12 +56,18 @@ class SQLiteGRDBDatabase: GRDBDatabase {
 }
 
 extension SQLiteGRDBDatabase {
+    static func installHistoryReadIndexes(in db: Database) throws {
+        try db.execute(sql: "CREATE INDEX IF NOT EXISTS history_mac_date ON ruuvi_tag_sensor_records(mac, date)")
+        try db.execute(sql: "CREATE INDEX IF NOT EXISTS history_luid_date ON ruuvi_tag_sensor_records(luid, date)")
+    }
+
     func migrateIfNeeded() {
         do {
             try migrate(dbPool: dbPool)
         } catch {
-            recreate()
-            try! migrate(dbPool: dbPool)
+            // A required schema failure must not erase the user's measurements.
+            // Optional history indexes are handled separately below.
+            preconditionFailure("Database migration failed; existing measurements have been preserved.")
         }
     }
 
@@ -380,6 +386,27 @@ extension SQLiteGRDBDatabase {
             try RuuviUserSettingSQLite.createTable(in: db)
         }
 
-        try migrator.migrate(dbPool)
+        try Self.migrateRequiredSchemaAndHistoryIndexes(dbPool, required: migrator)
+    }
+
+    /// Indexes improve read performance but are not required to read existing data.
+    /// A failed index transaction is rolled back and retried on the next launch.
+    @discardableResult
+    static func migrateRequiredSchemaAndHistoryIndexes(
+        _ pool: DatabasePool, required: GRDB.DatabaseMigrator,
+        install: @escaping (Database) throws -> Void = installHistoryReadIndexes
+    ) throws -> Bool {
+        // Required schema failures still propagate. The separate migrator also
+        // accepts databases on which the optional migration already succeeded.
+        try required.migrate(pool)
+        var withIndexes = required
+        withIndexes.registerMigration("Add bounded history read indexes", migrate: install)
+        do {
+            try withIndexes.migrate(pool)
+            return true
+        } catch {
+            NSLog("Optional history indexes unavailable; retrying on next launch.")
+            return false
+        }
     }
 }

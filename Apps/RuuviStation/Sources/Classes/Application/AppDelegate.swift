@@ -9,6 +9,7 @@ import FLEX
 import RuuviAnalytics
 import RuuviContext
 import RuuviCore
+import RuuviCloud
 import RuuviLocal
 import RuuviLocalization
 import RuuviMigration
@@ -39,6 +40,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        #if DEBUG || ALPHA
+        CloudHistoryDiagnostics.shared.setEnabled(true)
+        #endif
         // Clear the persisted language override from builds that followed the profile.
         RuuviLocalization.useProfileLanguage(nil)
         let r = AppAssembly.shared.assembler.resolver
@@ -105,6 +109,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 withName: "Feature Toggles",
                 viewControllerFutureBlock: { r.resolve(FeatureTogglesViewController.self) ?? UIViewController()
                 }
+            )
+            FLEXManager.shared.registerGlobalEntry(
+                withName: "History Diagnostics",
+                viewControllerFutureBlock: { HistoryDiagnosticsViewController() }
             )
             FLEXManager.shared.registerGlobalEntry(
                 withName: "Alert Debug Log",

@@ -1,6 +1,7 @@
 // swiftlint:disable file_length
 
 import Combine
+import RuuviCloud
 import RuuviOntology
 import Foundation
 import RuuviLocal
@@ -34,6 +35,47 @@ class CardsGraphPresenter: NSObject {
     private let alertService: RuuviServiceAlert
     private let background: BTBackground
     private var flags: RuuviLocalFlags
+    private let cloud: RuuviCloud?
+    private var configuredHistoryDays: Int?
+    private var graphInteractionActive = false
+    private var customHistory: ClosedRange<Int64>?
+    private var historyExportTask: Task<Void, Never>?
+    private var legacyExportID: UUID?
+    private var legacyExportCancelled = false
+    private var isExportingHistory = false {
+        didSet { view?.setExportInProgress(isExportingHistory) }
+    }
+    private var usesCloudSummaries: Bool {
+        flags.cloudHistoryAggregation && cloud != nil && snapshot?.metadata.isCloud == true
+            && CloudGraphQuery.historyHours(maxHistoryDays: snapshot?.ownership.maxHistoryDays) != nil
+    }
+    private var historyLimitHours: Int {
+        usesCloudSummaries ? CloudGraphQuery.historyHours(maxHistoryDays: snapshot?.ownership.maxHistoryDays)!
+            : SensorHistoryRetention.localDays * 24
+    }
+    private lazy var cloudGraph: PaginatedCloudGraphLoader = PaginatedCloudGraphLoader(
+        load: { [weak self] query in
+            guard let cloud = self?.cloud else { throw CloudGraphError.unavailable }
+            return try await cloud.loadHistoryPage(query)
+        }, scope: { [weak self] in self?.cloud?.historyCacheScope },
+        callbacks: .init(
+            changed: { [weak self] viewport, preserving in
+                guard let self, self.usesCloudSummaries else { return }
+                self.renderCloudHistory(viewport, preservingViewport: preserving)
+            }, progress: { [weak self] progress in
+                self?.isLoadingHistory = progress != nil
+                self?.view?.setCloudHistoryProgress(progress)
+            }, failed: { [weak self] error, lostAccess in
+                guard let self else { return }
+                self.isLoadingHistory = false
+                if lostAccess {
+                    self.datasource.removeAll()
+                    self.chartModules.removeAll()
+                    self.view?.clearChartHistory()
+                }
+                self.view?.setHasChartData(!lostAccess && !self.datasource.isEmpty && self.cloudGraph.viewport != nil)
+                self.errorPresenter.present(error: CloudHistoryPresentationError(error))
+            }, isVisible: { [weak self] in self?.view?.graphIsVisibleForUser == true }))
 
     // MARK: Observation Tokens
     private var advertisementToken: ObservationToken?
@@ -42,6 +84,7 @@ class CardsGraphPresenter: NSObject {
     private var humidityUnitToken: NSObjectProtocol?
     private var pressureUnitToken: NSObjectProtocol?
     private var backgroundToken: NSObjectProtocol?
+    private var graphForegroundToken: NSObjectProtocol?
     private var alertDidChangeToken: NSObjectProtocol?
     private var didConnectToken: NSObjectProtocol?
     private var didDisconnectToken: NSObjectProtocol?
@@ -139,6 +182,7 @@ class CardsGraphPresenter: NSObject {
         alertService: RuuviServiceAlert,
         background: BTBackground,
         flags: RuuviLocalFlags,
+        cloud: RuuviCloud? = nil,
         serviceCoordinatorManager: RuuviTagServiceCoordinatorManager = .shared
     ) {
         self.errorPresenter = errorPresenter
@@ -152,6 +196,7 @@ class CardsGraphPresenter: NSObject {
         self.alertService = alertService
         self.background = background
         self.flags = flags
+        self.cloud = cloud
         self.serviceCoordinatorManager = serviceCoordinatorManager
         super.init()
         observeExternalGattSync()
@@ -181,9 +226,22 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
         settings: SensorSettings?
     ) {
         let previousId = self.snapshot?.id
+        let previousHistoryDays = configuredHistoryDays
+        configuredHistoryDays = snapshot.ownership.maxHistoryDays
+        if previousId != snapshot.id {
+            cancelHistoryExport()
+            cloudGraph.stop(clear: true)
+            customHistory = nil
+        }
         self.snapshot = snapshot
         self.sensor = sensor
         self.sensorSettings = settings
+        view?.setCloudHistoryLimit(hours: usesCloudSummaries ? historyLimitHours : nil)
+        if previousId == snapshot.id, previousHistoryDays != snapshot.ownership.maxHistoryDays {
+            cancelHistoryExport()
+            cloudGraph.stop(clear: true)
+            reloadChartsData(shouldSyncFromCloud: false)
+        }
         observeAlertData(from: snapshot)
         handleSnapshotChangeIfNeeded(previousSnapshotId: previousId, newSnapshot: snapshot)
         applyVisibilityChangeIfNeeded()
@@ -216,10 +274,13 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
     }
 
     func stop() {
+        cancelHistoryExport()
+        cloudGraph.stop()
         cancelScheduledAutoGattSync()
     }
 
     func scroll(to index: Int, animated: Bool) {
+        view?.setCloudHistoryLimit(hours: usesCloudSummaries ? historyLimitHours : nil)
         view?.setActiveSnapshot(snapshot)
         refreshSyncUIForCurrentSnapshot()
         restartObserving()
@@ -253,6 +314,14 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
     }
 
     func reloadChartsData(shouldSyncFromCloud: Bool) {
+        view?.setCloudHistoryLimit(hours: usesCloudSummaries ? historyLimitHours : nil)
+        if usesCloudSummaries, let sensor {
+            interactor?.configureCloudGraph(withTag: sensor, settings: sensorSettings)
+            interactor?.restartObservingTags()
+            loadCloudHistory()
+            return
+        }
+        cloudGraph.stop(clear: true)
         isLoadingHistory = true
         view?.setChartLoading(hideCharts: false)
         if let sensor {
@@ -274,10 +343,11 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
     }
 
     func viewWillAppear() {
+        view?.setHistoryDurationPresets(enabled: flags.useHistoryDurationPresets)
         view?.setActiveSnapshot(snapshot)
         refreshSyncUIForCurrentSnapshot()
 
-        view?.historyLengthInHours = min(max(1, settings.dataPruningOffsetHours), settings.chartDurationHours)
+        view?.historyLengthInHours = min(historyLimitHours, settings.chartDurationHours)
         view?.showChartStat = settings.chartStatsOn
         view?.chartsPerScreen = settings.chartsPerScreen
         view?.showChartAll = settings.chartShowAll
@@ -286,10 +356,12 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
 
     func viewDidStartScrolling() {
         isUserScrolling = true
+        if usesCloudSummaries { cloudGraph.setInteraction(active: true) }
     }
 
     func viewDidEndScrolling() {
         isUserScrolling = false
+        if usesCloudSummaries { cloudGraph.setInteraction(active: graphInteractionActive) }
 
         // Process all pending measurements
         if !pendingMeasurements.isEmpty {
@@ -337,6 +409,11 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
         source: GATTSyncStartSource
     ) -> Bool {
         guard let snapshot = snapshot else { return false }
+        if source == .manual, usesCloudSummaries, self.snapshot?.id == snapshot.id {
+            refreshHistory(refreshCloud: true)
+            // A cloud-only sensor has no Bluetooth connection to synchronize.
+            guard snapshot.identifierData.luid != nil else { return false }
+        }
         if source == .automatic, !isRuuviAir(snapshot) { return false }
         cancelScheduledAutoGattSync()
         // Check bluetooth
@@ -399,7 +476,7 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
             DispatchQueue.main.async { [weak self] in
                 guard self?.isActiveSyncSession(syncSessionId, for: snapshot.id) == true else { return }
                 guard self?.snapshot?.id == snapshot.id else { return }
-                self?.interactor?.restartObservingData()
+                self?.refreshHistory(refreshCloud: true)
             }
         }, failure: { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
@@ -432,20 +509,28 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
     }
 
     func viewDidConfirmToClear(for snapshot: RuuviTagCardSnapshot?) {
+        guard let sensor, let snapshot, self.snapshot?.id == snapshot.id else { return }
         cancelScheduledAutoGattSync()
         activityPresenter.show(with: .loading(message: nil))
-        if let sensor = sensor {
-            interactor?.deleteAllRecords(for: sensor)
-                .on(success: { [weak self] in
-                    if let snapshot {
-                        self?.clearSyncState(for: snapshot.id)
-                    }
-                }, failure: { [weak self] error in
-                    self?.errorPresenter.present(error: error)
-                }, completion: { [weak self] in
-                    self?.activityPresenter.dismiss(immediately: true)
-                })
-        }
+        // Capture and stop this sensor's producer before either deletion starts.
+        // A later sensor switch must not clear the newly displayed sensor.
+        let cloudClear = usesCloudSummaries ? cloudGraph.clear() : nil
+        interactor?.deleteAllRecords(for: sensor)
+            .on(success: { [weak self] in
+                self?.clearSyncState(for: snapshot.id)
+                self?.chartCache.removeValue(forKey: snapshot.id)
+                Task { @MainActor [weak self] in
+                    do {
+                        try await cloudClear?.value
+                        guard let self, cloudClear != nil, self.snapshot?.id == snapshot.id else { return }
+                        self.clearChartStateForNewSensor()
+                    } catch { self?.errorPresenter.present(error: error) }
+                }
+            }, failure: { [weak self] error in
+                self?.errorPresenter.present(error: error)
+            }, completion: { [weak self] in
+                self?.activityPresenter.dismiss(immediately: true)
+            })
     }
 
     func viewDidConfirmAbortSync(source: GraphHistoryAbortSyncSource) {
@@ -465,49 +550,64 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
     }
 
     func viewDidTapOnExportCSV() {
-        guard let ruuviTag = sensor else { return }
-        activityPresenter.show(with: .loading(message: nil))
-        exportService.csvLog(
-            for: ruuviTag.id,
-            version: ruuviTag.version,
-            settings: sensorSettings
-        )
-        .on(success: { [weak self] url in
-            self?.view?.showExportSheet(with: url)
-        }, failure: { [weak self] error in
-            self?.errorPresenter.present(error: error)
-        }, completion: { [weak self] in
-            self?.activityPresenter.dismiss(immediately: true)
-        })
+        if usesCloudSummaries { exportCloudHistory(xlsx: false) } else { exportLocalHistory(xlsx: false) }
     }
 
     func viewDidTapOnExportXLSX() {
-        guard let ruuviTag = sensor else { return }
-        activityPresenter.show(with: .loading(message: nil))
-        exportService.xlsxLog(
-            for: ruuviTag.id,
-            version: ruuviTag.version,
-            settings: sensorSettings
-        )
-        .on(success: { [weak self] url in
-            self?.view?.showExportSheet(with: url)
+        if usesCloudSummaries { exportCloudHistory(xlsx: true) } else { exportLocalHistory(xlsx: true) }
+    }
+
+    private func cancelHistoryExport() {
+        historyExportTask?.cancel()
+        // The legacy Future cannot cancel its writer. Keep exports serialized until it
+        // finishes: two legacy files can otherwise have the same second-based filename.
+        if legacyExportID != nil { legacyExportCancelled = true }
+    }
+
+    private func exportLocalHistory(xlsx: Bool) {
+        guard !isExportingHistory, let ruuviTag = sensor else { return }
+        let id = UUID()
+        legacyExportID = id
+        legacyExportCancelled = false
+        isExportingHistory = true
+        let result = xlsx
+            ? exportService.xlsxLog(for: ruuviTag.id, version: ruuviTag.version, settings: sensorSettings)
+            : exportService.csvLog(for: ruuviTag.id, version: ruuviTag.version, settings: sensorSettings)
+        result.on(success: { [weak self] url in
+            guard let self, self.legacyExportID == id else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.legacyExportID = nil
+            self.isExportingHistory = false
+            guard !self.legacyExportCancelled, self.sensor?.id == ruuviTag.id,
+                  self.view?.graphIsVisibleForUser == true else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.view?.showExportSheet(with: url)
         }, failure: { [weak self] error in
-            self?.errorPresenter.present(error: error)
-        }, completion: { [weak self] in
-            self?.activityPresenter.dismiss(immediately: true)
+            guard let self, self.legacyExportID == id else { return }
+            self.legacyExportID = nil
+            self.isExportingHistory = false
+            guard !self.legacyExportCancelled, self.sensor?.id == ruuviTag.id,
+                  self.view?.graphIsVisibleForUser == true else { return }
+            self.errorPresenter.present(error: error)
         })
     }
 
     func viewDidSelectChartHistoryLength(hours: Int) {
+        customHistory = nil
         settings.chartShowAll = false
-        settings.chartDurationHours = min(max(1, settings.dataPruningOffsetHours), max(1, hours))
+        settings.chartDurationHours = min(historyLimitHours, max(1, hours))
         view?.showChartAll = false
-        view?.historyLengthInHours = min(max(1, settings.dataPruningOffsetHours), settings.chartDurationHours)
+        view?.historyLengthInHours = min(historyLimitHours, settings.chartDurationHours)
     }
 
     func viewDidSelectAllChartHistory() {
+        customHistory = nil
         settings.chartShowAll = true
-        settings.chartDurationHours = max(1, settings.dataPruningOffsetHours)
+        settings.chartDurationHours = historyLimitHours
         view?.showChartAll = settings.chartShowAll
     }
 
@@ -530,6 +630,17 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
 // MARK: - Private
 
 extension CardsGraphPresenter {
+    func viewDidSelectCustomHistory(from: Date, through: Date) {
+        guard usesCloudSummaries else { return }
+        let now = Date()
+        let calendar = Calendar.current
+        let end = min(now, calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: through))!.addingTimeInterval(-1))
+        let start = max(now.addingTimeInterval(-Double(historyLimitHours) * 3600), calendar.startOfDay(for: from))
+        guard start < end else { return }
+        customHistory = Int64(start.timeIntervalSince1970)...Int64(end.timeIntervalSince1970)
+        cloudGraph.stop(clear: true)
+        loadCloudHistory()
+    }
     private func observeAlertData(from snapshot: RuuviTagCardSnapshot) {
         alertDataCancellable?.cancel()
         alertDataCancellable = snapshot.$alertData
@@ -572,7 +683,7 @@ extension CardsGraphPresenter {
 
         chartModules = cached.modules
         let cutoff = RuuviHistoryWindow.start(
-            limitHours: settings.dataPruningOffsetHours,
+            limitHours: SensorHistoryRetention.localDays * 24,
             requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
         )
         guard cached.measurements.allSatisfy({ $0.date >= cutoff }) else { return false }
@@ -840,7 +951,7 @@ extension CardsGraphPresenter {
                     }
                     switch status {
                     case .complete:
-                        self?.interactor?.restartObservingData()
+                        self?.refreshHistory()
                     default:
                         break
                     }
@@ -855,6 +966,7 @@ extension CardsGraphPresenter {
         humidityUnitToken?.invalidate()
         pressureUnitToken?.invalidate()
         backgroundToken?.invalidate()
+        graphForegroundToken?.invalidate()
         alertDidChangeToken?.invalidate()
         didConnectToken?.invalidate()
         didDisconnectToken?.invalidate()
@@ -1011,7 +1123,7 @@ extension CardsGraphPresenter {
             DispatchQueue.main.async { [weak self] in
                 self?.refreshSyncUIForCurrentSnapshot()
                 if self?.snapshot?.id == target.id {
-                    self?.interactor?.restartObservingData()
+                    self?.refreshHistory(refreshCloud: notification.name == .RuuviTagReadLogsOperationDidFinish)
                 }
             }
         } else {
@@ -1098,6 +1210,20 @@ extension CardsGraphPresenter {
 
     // swiftlint:disable:next function_body_length
     private func startListeningToSettings() {
+        backgroundToken?.invalidate()
+        graphForegroundToken?.invalidate()
+        backgroundToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.cancelHistoryExport()
+            self?.cloudGraph.stop()
+        }
+        graphForegroundToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.usesCloudSummaries, self.view?.graphIsVisibleForUser == true else { return }
+            self.loadCloudHistory()
+        }
         temperatureUnitToken = NotificationCenter
             .default
             .addObserver(
@@ -1105,7 +1231,7 @@ extension CardsGraphPresenter {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.interactor?.restartObservingData()
+                self?.refreshHistory()
             }
         humidityUnitToken = NotificationCenter
             .default
@@ -1114,7 +1240,7 @@ extension CardsGraphPresenter {
                 object: nil,
                 queue: .main,
                 using: { [weak self] _ in
-                    self?.interactor?.restartObservingData()
+                    self?.refreshHistory()
                 }
             )
         pressureUnitToken = NotificationCenter
@@ -1124,7 +1250,7 @@ extension CardsGraphPresenter {
                 object: nil,
                 queue: .main,
                 using: { [weak self] _ in
-                    self?.interactor?.restartObservingData()
+                    self?.refreshHistory()
                 }
             )
         downsampleDidChangeToken = NotificationCenter
@@ -1134,7 +1260,7 @@ extension CardsGraphPresenter {
                 object: nil,
                 queue: .main,
                 using: { [weak self] _ in
-                    self?.interactor?.restartObservingData()
+                    self?.refreshHistory()
                 }
             )
         chartDurationHourDidChangeToken = NotificationCenter
@@ -1145,7 +1271,7 @@ extension CardsGraphPresenter {
                 queue: .main,
                 using: { [weak self] _ in
                     guard let sSelf = self else { return }
-                    sSelf.interactor?.restartObservingData()
+                    sSelf.refreshHistory()
                 }
             )
         chartShowStatsStateDidChangeToken = NotificationCenter
@@ -1254,19 +1380,26 @@ extension CardsGraphPresenter {
                         return
                     }
                     if status == .complete {
-                        self?.interactor?.restartObservingData()
+                        self?.refreshHistory()
                     }
                 }
             )
     }
 
     private func reloadChartsWithSensorSettingsChanges() {
+        if usesCloudSummaries {
+            // The cloud loader publishes loading/empty state itself. An unchanged
+            // settings notification can be a no-op and must not hide an empty result.
+            loadCloudHistory()
+            return
+        }
         isLoadingHistory = true
         view?.setChartLoading(hideCharts: false)
-        interactor?.restartObservingData()
+        refreshHistory()
     }
 
     private func stopRunningProcesses() {
+        cloudGraph.stop()
         interactor?.stopObservingTags()
         interactor?.stopObservingRuuviTagsData()
         stopGattSync()
@@ -1275,6 +1408,7 @@ extension CardsGraphPresenter {
 
 extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
     func interactorDidFinishLoadingHistory() {
+        guard !usesCloudSummaries else { return }
         isLoadingHistory = false
         shouldRefreshEmptyStateAfterLoad = true
     }
@@ -1284,6 +1418,7 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
     }
 
     func createChartModules(from: [MeasurementDisplayVariant]) {
+        guard !usesCloudSummaries else { return }
         guard view != nil else { return }
         let filtered = filteredVariants(from: from)
         chartModules = filtered.isEmpty ? from : filtered
@@ -1302,6 +1437,7 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
 
     func interactorDidUpdate(sensor: AnyRuuviTagSensor) {
         self.sensor = sensor
+        guard !usesCloudSummaries else { return }
         let newMeasurements = interactor?.ruuviTagData ?? []
         let newFingerprint = MeasurementFingerprint(measurements: newMeasurements)
         ruuviTagData = newMeasurements
@@ -1322,6 +1458,7 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
     }
 
     func insertMeasurements(_ newValues: [RuuviMeasurement]) {
+        guard !usesCloudSummaries else { return }
         guard view != nil else { return }
 
         // If user is scrolling, queue the measurements instead of updating immediately
@@ -1382,6 +1519,11 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
     }
 
     private func rebuildChartData(updateView: Bool) {
+        if usesCloudSummaries {
+            loadCloudHistory() // Visibility and unit changes also update the decoder's metric set.
+            if let viewport = cloudGraph.viewport { renderCloudHistory(viewport) }
+            return
+        }
         guard view != nil else { return }
         let variants = chartModules
         let measurements = ruuviTagData
@@ -1533,7 +1675,7 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
     ) -> [MeasurementDisplayVariant: [ChartDataEntry]] {
         var result: [MeasurementDisplayVariant: [ChartDataEntry]] = [:]
         let cutoff = RuuviHistoryWindow.start(
-            limitHours: settings.dataPruningOffsetHours,
+            limitHours: SensorHistoryRetention.localDays * 24,
             requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
         )
 
@@ -1603,4 +1745,136 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
         return profile.orderedVisibleVariants(for: .graph)
     }
 }
+
+// MARK: - Current-cloud aggregated history
+extension CardsGraphPresenter {
+    private func exportCloudHistory(xlsx: Bool) {
+        guard !isExportingHistory, historyExportTask == nil, let sensor, let cloud, let scope = cloud.historyCacheScope,
+              let interactor, let exporter = exportService as? RuuviServiceHistoryExport,
+              let timeline = cloudGraph.viewport?.timeline, let mac = snapshot?.identifierData.mac else { return }
+        let sensorSettings = sensorSettings
+        cloudGraph.stop()
+        isExportingHistory = true
+        historyExportTask = Task { @MainActor [weak self] in
+            let previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
+                self?.historyExportTask = nil
+                self?.isExportingHistory = false
+                if !Task.isCancelled, self?.view?.graphIsVisibleForUser == true { self?.loadCloudHistory() }
+            }
+            do {
+                let query = try CloudGraphQuery(sensors: [mac.value], since: timeline.since, until: timeline.until)
+                let url = try await exporter.historyLog(name: sensor.name, version: sensor.version,
+                    settings: sensorSettings, xlsx: xlsx) { consume in
+                        try await CloudHistoryRecordExporter.read(query: query, scope: scope, cloud: cloud,
+                            localID: sensor.id, interactor: interactor, consume: consume)
+                    }
+                try CloudHistoryRecordExporter.validateForSharing(url) {
+                    try Task.checkCancellation()
+                    guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
+                    guard self?.sensor?.id == sensor.id, self?.view?.graphIsVisibleForUser == true else { throw CancellationError() }
+                }
+                self?.isExportingHistory = false
+                self?.view?.showExportSheet(with: url)
+            } catch is CancellationError {
+                // Cancelling export is a user action and must not show an error.
+            } catch {
+                self?.isExportingHistory = false
+                self?.errorPresenter.present(error: CloudHistoryPresentationError(error))
+            }
+        }
+    }
+    func viewDidChangeGraphViewport(_ range: ClosedRange<Double>) {
+        guard usesCloudSummaries else { return }
+        cloudGraph.move(to: range)
+    }
+
+    func viewDidChangeGraphInteraction(active: Bool) {
+        guard usesCloudSummaries else { return }
+        graphInteractionActive = active
+        cloudGraph.setInteraction(active: active || isUserScrolling)
+    }
+
+    private func refreshHistory(refreshCloud: Bool = false) {
+        if usesCloudSummaries {
+            loadCloudHistory()
+            if refreshCloud { cloudGraph.refreshAfterSync() }
+        } else { interactor?.restartObservingData() }
+    }
+
+    private func loadCloudHistory() {
+        guard usesCloudSummaries, let mac = snapshot?.identifierData.mac else { return }
+        // The loader's progress callback owns loading state. Repeated sensor
+        // notifications can be a no-op and must not leave an idle graph loading.
+        let hours = settings.chartShowAll ? historyLimitHours : min(historyLimitHours, max(1, settings.chartDurationHours))
+        let metrics = filteredVariants(from: orderedChartMeasurementVariants()).compactMap {
+            CloudGraphAdapter.metric(for: $0, settings: settings)
+        }
+        guard !metrics.isEmpty else {
+            cloudGraph.stop(clear: true)
+            isLoadingHistory = false
+            datasource.removeAll()
+            view?.clearChartHistory()
+            view?.setHasChartData(false)
+            return
+        }
+        let decoder = RawHistoryGraphDecoder(resolver: variantResolver, sensorSettings: sensorSettings, metrics: metrics)
+        let revision = "\(sensorSettings?.temperatureOffset ?? 0)/\(sensorSettings?.humidityOffset ?? 0)/\(sensorSettings?.pressureOffset ?? 0)"
+        let localID = sensor?.id ?? mac.value
+        let local: CloudHistoryLocalMerger.Load = { [weak interactor] range, cursor in
+            guard let interactor else { throw CancellationError() }
+            let before = try cursor.map { value -> HistoryRecordCursor in
+                guard let data = Data(base64Encoded: value) else { throw CloudGraphError.invalid("Invalid local history cursor.") }
+                return try JSONDecoder().decode(HistoryRecordCursor.self, from: data)
+            }
+            let page = try await interactor.historyPage(sensor: localID,
+                from: Date(timeIntervalSince1970: Double(range.lowerBound)),
+                to: Date(timeIntervalSince1970: Double(range.upperBound) + 0.999), before: before)
+            return CloudHistoryLocalMerger.Page(readings: page.records.map {
+                (Int64(floor($0.date.timeIntervalSince1970)), decoder.values($0.with(sensorSettings: nil).measurement))
+            }, next: try page.next.map { try JSONEncoder().encode($0).base64EncodedString() })
+        }
+        if let selected = customHistory {
+            let oldest = Int64(Date().timeIntervalSince1970) - Int64(historyLimitHours) * 3600
+            if selected.upperBound <= oldest { customHistory = nil }
+            else { customHistory = max(oldest, selected.lowerBound)...selected.upperBound }
+        }
+        cloudGraph.start(sensor: mac.value, hours: hours, metrics: metrics, revision: revision,
+                         selected: customHistory, local: local, decode: decoder.values)
+    }
+
+    private func renderCloudHistory(_ viewport: CloudGraphViewport, preservingViewport: Bool = true) {
+        let began = ProcessInfo.processInfo.systemUptime
+        let variants = filteredVariants(from: orderedChartMeasurementVariants())
+        let alertContext = alertRangeChartContext(for: variants, sensor: sensor)
+        currentAlertRangeFingerprint = alertContext.fingerprint
+        let models = variants.compactMap { variant in
+            CloudGraphAdapter.model(
+                viewport: viewport, variant: variant, settings: settings,
+                lowerAlertValue: alertContext.bounds[variant]?.lower,
+                upperAlertValue: alertContext.bounds[variant]?.upper,
+                showAlertRangeInGraph: settings.showAlertsRangeInGraph && alertContext.states[variant] == true,
+                includeEmpty: true
+            )
+        }
+        let modules = models.map(\.variant)
+        let modulesChanged = chartModules != modules
+        chartModules = modules
+        datasource = models
+        if modulesChanged || !preservingViewport { view?.createChartViews(from: modules) }
+        view?.setChartViewData(from: models, settings: settings, preservingViewport: preservingViewport)
+        let metrics = variants.compactMap { CloudGraphAdapter.metric(for: $0, settings: settings) }
+        view?.setHasChartData(!CloudGraphAdapter.isEmptyHistoryWindow(viewport, metrics: metrics))
+        if let record = snapshot?.latestRawRecord { updateLatestMeasurement(record.measurement) }
+        if let pending = pendingScrollRequest { scroll(to: pending.type, variant: pending.variant) }
+        GraphInteractionDiagnostics.record(
+            "publish detail=\(viewport.detail != nil)"
+            + " resolution=\(viewport.detail?.resolutionSeconds ?? viewport.overview.resolutionSeconds)"
+            + " prepare_ms=\((ProcessInfo.processInfo.systemUptime - began) * 1000)"
+        )
+    }
+}
+
 // swiftlint:enable file_length

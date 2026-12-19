@@ -16,6 +16,7 @@ targets:
     - package: BTKit
     - package: Future
     - package: Humidity
+    - target: RuuviCloud
     - target: RuuviOntology
     - target: RuuviLocal
     - target: RuuviService
@@ -25,3 +26,30 @@ targets:
     - target: RuuviPersistence
     - target: RuuviNotifier
     - target: RuuviNotification
+
+  RuuviHistoryRetentionTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+    - path: Tests/Retention
+    - path: ../../Apps/RuuviStation/Tests/Unit/Graph/HistoryLocalPagingTests.swift
+    dependencies:
+    - target: RuuviDaemon
+    - target: RuuviCloud
+    - target: RuuviOntology
+    - target: RuuviLocal
+    - target: RuuviContext
+    - target: RuuviPersistence
+    - package: GRDB
+    - package: Future
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  RuuviHistoryRetentionTests:
+    build:
+      targets:
+        RuuviHistoryRetentionTests: all
+    test:
+      targets:
+      - RuuviHistoryRetentionTests

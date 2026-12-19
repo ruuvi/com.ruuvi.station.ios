@@ -1,6 +1,7 @@
 import BTKit
 // swiftlint:disable file_length
 import Foundation
+import CryptoKit
 import Future
 import RuuviOntology
 import RuuviPool
@@ -20,6 +21,29 @@ public final class RuuviCloudPure: RuuviCloud {
         self.api = api
         self.user = user
         self.pool = pool
+    }
+
+    public var historyCacheScope: String? {
+        guard let key = user.apiKey, let environment = api.historyCacheEnvironment else { return nil }
+        return SHA256.hash(data: Data((environment + "\n" + key).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadHistoryPage(_ query: CloudHistoryPageQuery) async throws -> CloudHistoryPage {
+        guard let key = user.apiKey else { throw CloudGraphError.unauthorized }
+        let response = try await api.loadHistoryPage(query, authorization: key)
+        try Task.checkCancellation()
+        guard user.apiKey == key else { throw CloudGraphError.unauthorized }
+        return response
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadGraph(_ query: CloudGraphQuery) async throws -> CloudGraphResponse {
+        guard let key = user.apiKey else { throw CloudGraphError.unauthorized }
+        let response = try await api.loadGraph(query, authorization: key)
+        try Task.checkCancellation()
+        guard user.apiKey == key else { throw CloudGraphError.unauthorized }
+        return response
     }
 
     @discardableResult

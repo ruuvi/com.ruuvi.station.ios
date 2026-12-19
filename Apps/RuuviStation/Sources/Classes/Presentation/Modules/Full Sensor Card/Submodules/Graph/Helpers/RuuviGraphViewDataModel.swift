@@ -1,5 +1,6 @@
 import Foundation
 import DGCharts
+import RuuviCloud
 import RuuviOntology
 
 class RuuviGraphViewDataModel: NSObject {
@@ -8,6 +9,10 @@ class RuuviGraphViewDataModel: NSObject {
     var upperAlertValue: Double?
     var chartData: LineChartData?
     var lowerAlertValue: Double?
+    var historySensor: String?
+    var historyStatistics: ((ClosedRange<Double>) -> CloudHistoryStatisticsDisplay)?
+    var timelineRange: ClosedRange<Double>?
+    var summaryStatistics: ((ClosedRange<Double>) -> (min: Double?, max: Double?, average: Double?))?
 
     init(
         upperAlertValue: Double?,

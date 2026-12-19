@@ -32,6 +32,88 @@ class CardsGraphInternalView: LineChartView {
     var upperAlertValue: Double?
     var graphType: MeasurementType = .temperature
 
+    var graphInteractionChanged: ((Bool) -> Void)?
+    var graphViewportChanged: ((ClosedRange<Double>) -> Void)?
+    private var graphGestures = Set<ObjectIdentifier>()
+    var isGraphInteracting: Bool { !graphGestures.isEmpty }
+    private var lastReportedGraphRange: ClosedRange<Double>?
+    private var indirectPanTranslation: CGPoint?
+
+    lazy var historyYAxis = HistoryYAxisController(chart: self)
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { historyYAxis.cancel() }
+    }
+
+    var needsGraphRenderTiming = false
+
+    override func draw(_ rect: CGRect) {
+        let began = ProcessInfo.processInfo.systemUptime
+        super.draw(rect)
+        if needsGraphRenderTiming {
+            needsGraphRenderTiming = false
+            GraphInteractionDiagnostics.record(
+                "draw"
+                + " points=\(data?.entryCount ?? 0) span=\(highestVisibleX - lowestVisibleX)"
+                + " draw_ms=\((ProcessInfo.processInfo.systemUptime - began) * 1000)"
+            )
+        }
+        // Includes inertial pan frames, which don't consistently send chartTranslated.
+        let lower = lowestVisibleX
+        let upper = highestVisibleX
+        guard lower.isFinite, upper.isFinite, lower < upper else { return }
+        let range = lower...upper
+        guard lastReportedGraphRange != range else { return }
+        lastReportedGraphRange = range
+        graphViewportChanged?(range)
+    }
+
+    @objc private func graphGestureChanged(_ recognizer: UIGestureRecognizer) {
+        if let pan = recognizer as? UIPanGestureRecognizer { handleIndirectPan(pan) }
+        let identifier = ObjectIdentifier(recognizer)
+        switch recognizer.state {
+        case .began: graphGestures.insert(identifier)
+        case .ended, .cancelled, .failed: graphGestures.remove(identifier)
+        default: return
+        }
+        GraphInteractionDiagnostics.record(
+            "gesture kind=\(recognizer is UIPinchGestureRecognizer ? "pinch" : "pan") state=\(recognizer.state.rawValue) touches=\(recognizer.numberOfTouches)"
+        )
+        historyYAxis.setInteraction(!graphGestures.isEmpty)
+        graphInteractionChanged?(!graphGestures.isEmpty)
+    }
+
+    /// DGCharts ignores pans that begin with no active touches. Simulator and
+    /// indirect input can deliver a completed/coalesced drag in that form. Use
+    /// its accumulated translation, including the final movement, without
+    /// changing the normal touch-pan path or its deceleration.
+    private func handleIndirectPan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            guard pan.numberOfTouches == 0, dragEnabled, data != nil else { return }
+            stopDeceleration()
+            indirectPanTranslation = .zero
+        case .changed, .ended:
+            break
+        case .cancelled, .failed:
+            indirectPanTranslation = nil
+            return
+        default:
+            return
+        }
+        guard let previous = indirectPanTranslation else { return }
+        let current = pan.translation(in: self)
+        GraphInteractionDiagnostics.record("indirect_pan state=\(pan.state.rawValue) x=\(current.x) y=\(current.y)")
+        indirectPanTranslation = pan.state == .ended ? nil : current
+        let deltaX = dragXEnabled ? current.x - previous.x : 0
+        let deltaY = dragYEnabled ? (current.y - previous.y) * (leftAxis.isInverted ? -1 : 1) : 0
+        let original = viewPortHandler.touchMatrix
+        let translated = original.concatenating(CGAffineTransform(translationX: deltaX, y: deltaY))
+        let result = viewPortHandler.refresh(newMatrix: translated, chart: self, invalidate: true)
+        if result != original { chartDelegate?.chartDidTranslate(self) }
+    }
+
     // MARK: - Private
     private lazy var markerView = CardsGraphMarkerView()
     private var settings: RuuviLocalSettings!
@@ -77,9 +159,59 @@ class CardsGraphInternalView: LineChartView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // UIKit also asks the touched chart about its ancestors' recognizers.
+        // Reject only our own pan so the page's scroll recognizer can begin.
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self, pan.numberOfTouches < 2 {
+            let translation = pan.translation(in: self)
+            let direction = translation == .zero ? pan.velocity(in: self) : translation
+            // One finger browses the chart list, even after X or Y zoom. Two
+            // fingers can still pan a Y-zoomed chart. Accumulated movement is
+            // more reliable than the first velocity sample for diagonal swipes.
+            if abs(direction.y) > abs(direction.x), hasVerticallyScrollableAncestor {
+                return false
+            }
+        }
+        let shouldBegin = super.gestureRecognizerShouldBegin(gestureRecognizer)
+        if gestureRecognizer is UIPinchGestureRecognizer {
+            // Indirect pinches (for example Simulator trackpad gestures) may have
+            // fewer than two touches. DGCharts' axis detection reads touch 1;
+            // its simultaneous-axis mode uses the gesture centroid instead.
+            pinchZoomEnabled = shouldBegin && gestureRecognizer.numberOfTouches < 2
+        }
+        GraphInteractionDiagnostics.record(
+            "gesture_begin kind=\(gestureRecognizer is UIPinchGestureRecognizer ? "pinch" : "other")"
+            + " allowed=\(shouldBegin) touches=\(gestureRecognizer.numberOfTouches)"
+        )
+        return shouldBegin
+    }
+
+    private var hasVerticallyScrollableAncestor: Bool {
+        var ancestor = superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.height + scroll.adjustedContentInset.top + scroll.adjustedContentInset.bottom
+                   > scroll.bounds.height + 1 {
+                return true
+            }
+            ancestor = view.superview
+        }
+        return false
+    }
+
     // MARK: - Private
 
+    @objc private func finishPinchGesture(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .ended, .cancelled, .failed:
+            pinchZoomEnabled = false
+        default:
+            break
+        }
+    }
+
     private func configure() {
+        renderer = HistoryLineChartRenderer(dataProvider: self, animator: chartAnimator, viewPortHandler: viewPortHandler)
         chartDescription.enabled = false
         dragEnabled = true
         setScaleEnabled(true)
@@ -129,9 +261,23 @@ class CardsGraphInternalView: LineChartView {
         marker = markerView
         setExtraOffsets(left: 2, top: 4, right: 20, bottom: 2)
 
+        // A first tap must not open the tutorial while a double-tap zoom is pending.
+        for case let doubleTap as UITapGestureRecognizer in gestureRecognizers ?? []
+            where doubleTap.numberOfTapsRequired == 2 {
+            tapRecognizer.require(toFail: doubleTap)
+        }
         tapRecognizer.require(toFail: longPressRecognizer)
         addGestureRecognizer(tapRecognizer)
         addGestureRecognizer(longPressRecognizer)
+        for recognizer in gestureRecognizers ?? [] where recognizer is UIPanGestureRecognizer || recognizer is UIPinchGestureRecognizer {
+            if let pan = recognizer as? UIPanGestureRecognizer {
+                pan.allowedScrollTypesMask = .all
+            }
+            recognizer.addTarget(self, action: #selector(graphGestureChanged(_:)))
+        }
+        for case let recognizer as UIPinchGestureRecognizer in gestureRecognizers ?? [] {
+            recognizer.addTarget(self, action: #selector(finishPinchGesture(_:)))
+        }
     }
 
     private func reloadData() {
@@ -306,6 +452,7 @@ extension CardsGraphInternalView {
     }
 
     func clearChartData() {
+        historyYAxis.clear()
         clearValues()
         resetCustomAxisMinMax()
         resetZoom()
@@ -348,7 +495,7 @@ extension CardsGraphInternalView {
         showAll: Bool,
         timelineRange: ClosedRange<Double>? = nil
     ) {
-        let axisRenderer = CustomXAxisRenderer(
+        let axisRenderer = xAxisRenderer as? CustomXAxisRenderer ?? CustomXAxisRenderer(
             from: 0,
             viewPortHandler: viewPortHandler,
             axis: xAxis,
@@ -373,7 +520,7 @@ extension CardsGraphInternalView {
             return
         } else {
             let from = RuuviHistoryWindow.start(
-                limitHours: settings.dataPruningOffsetHours,
+                limitHours: SensorHistoryRetention.localDays * 24,
                 requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
             )
             xAxis.axisMinimum = from.timeIntervalSince1970
@@ -385,8 +532,15 @@ extension CardsGraphInternalView {
         guard min.isFinite, max.isFinite else {
             return
         }
+        let maximum = max > min ? max : min + 1
+        let changed = xAxis.axisMinimum != min || xAxis.axisMaximum != maximum
         xAxis.axisMinimum = min
-        xAxis.axisMaximum = max > min ? max : min + 1
+        xAxis.axisMaximum = maximum
+        guard changed else { return }
+        // Updating AxisBase alone leaves DGCharts' coordinate transform on the
+        // previous data extent (for example a lone point's two-second range).
+        // Rebuild it before visible-range statistics or gestures read it.
+        notifyDataSetChanged()
     }
 
     private func resolveDataTimelineRange() -> ClosedRange<Double>? {
@@ -447,7 +601,7 @@ extension CardsGraphInternalView {
 
             if !settings.chartShowAll {
                 let from = RuuviHistoryWindow.start(
-                    limitHours: settings.dataPruningOffsetHours,
+                    limitHours: SensorHistoryRetention.localDays * 24,
                     requestedHours: settings.chartShowAll ? nil : settings.chartDurationHours
                 )
                 xAxis.axisMinimum = from.timeIntervalSince1970
@@ -535,3 +689,104 @@ extension CardsGraphInternalView {
 }
 
 // swiftlint:enable file_length
+
+
+/// Keeps automatic Y fitting separate from data replacement and manual zoom.
+final class HistoryYAxisController {
+    private weak var chart: CardsGraphInternalView?
+    private var exact: ClosedRange<Double>?
+    private var drawn: ClosedRange<Double>?
+    private var interacting = false
+    private var pending: DispatchWorkItem?
+    private var timer: Timer?
+    private var destination: ClosedRange<Double>?
+
+    init(chart: CardsGraphInternalView) { self.chart = chart }
+    deinit { pending?.cancel(); timer?.invalidate() }
+
+    func cancel() {
+        pending?.cancel(); pending = nil
+        timer?.invalidate(); timer = nil
+        destination = nil
+    }
+
+    func clear() {
+        cancel()
+        exact = nil; drawn = nil; interacting = false
+    }
+
+    func setInteraction(_ active: Bool) {
+        interacting = active
+        if active { cancel() } else { fitWhenSettled() }
+    }
+
+    func update(exact: ClosedRange<Double>?, drawn: ClosedRange<Double>?, reset: Bool) {
+        self.exact = exact
+        self.drawn = drawn
+        if reset {
+            cancel()
+            if let range = exact ?? drawn {
+                chart?.setYAxisLimit(min: range.lowerBound, max: range.upperBound)
+                chart?.notifyDataSetChanged()
+            }
+        } else { fitWhenSettled() }
+    }
+
+    private func fitWhenSettled() {
+        guard let chart, !interacting, !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001 else {
+            cancel(); return
+        }
+        let current = chart.leftAxis.axisMinimum...chart.leftAxis.axisMaximum
+        let target: ClosedRange<Double>
+        if let exact {
+            target = (exact.lowerBound - 1)...(exact.upperBound + 1)
+        } else if let drawn {
+            // Incomplete statistics may expand for new peaks, but must not shrink
+            // to the sampled line and then snap back when exact totals return.
+            target = min(current.lowerBound, drawn.lowerBound - 1)...max(current.upperBound, drawn.upperBound + 1)
+        } else { cancel(); return }
+        if target == destination { return }
+        let span = current.upperBound - current.lowerBound
+        if let raw = exact ?? drawn, span > 0,
+           abs(target.lowerBound - current.lowerBound) <= span * 0.05,
+           abs(target.upperBound - current.upperBound) <= span * 0.05,
+           raw.lowerBound >= current.lowerBound, raw.upperBound <= current.upperBound {
+            cancel(); return
+        }
+        cancel()
+        destination = target
+        let work = DispatchWorkItem { [weak self] in self?.animate(to: target) }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func animate(to target: ClosedRange<Double>) {
+        pending = nil
+        guard let chart, chart.window != nil, !interacting,
+              !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001 else { cancel(); return }
+        let start = chart.leftAxis.axisMinimum...chart.leftAxis.axisMaximum
+        if UIAccessibility.isReduceMotionEnabled { apply(target); return }
+        let began = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self, let chart = self.chart, chart.window != nil, !self.interacting,
+                  !chart.isGraphInteracting, chart.viewPortHandler.scaleY <= 1.001,
+                  (chart.data?.entryCount ?? 0) > 0 else { timer.invalidate(); self?.cancel(); return }
+            let progress = min(1, (CACurrentMediaTime() - began) / 0.22)
+            let eased = 1 - (1 - progress) * (1 - progress)
+            let minimum = start.lowerBound + (target.lowerBound - start.lowerBound) * eased
+            let maximum = start.upperBound + (target.upperBound - start.upperBound) * eased
+            self.apply(minimum...maximum)
+            if progress >= 1 { timer.invalidate(); self.timer = nil }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func apply(_ range: ClosedRange<Double>) {
+        guard let chart else { return }
+        chart.leftAxis.axisMinimum = range.lowerBound
+        chart.leftAxis.axisMaximum = range.upperBound
+        chart.notifyDataSetChanged()
+        chart.setNeedsDisplay()
+    }
+}

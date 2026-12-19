@@ -47,10 +47,29 @@ public final class RuuviCloudApiURLSession: NSObject, RuuviCloudApi {
 
     private var progressHandlersByTaskID = [Int: ProgressHandler]()
     private let baseUrl: URL
+    private var graphSession: URLSession?
+    public var historyCacheEnvironment: String? { baseUrl.absoluteString }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadHistoryPage(_ query: CloudHistoryPageQuery, authorization: String) async throws -> CloudHistoryPage {
+        try await CloudHistoryTransport.load(query, baseURL: baseUrl, authorization: authorization, session: graphSession)
+    }
+
 
     public init(baseUrl: URL) {
         self.baseUrl = baseUrl
         Reachability.start()
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    public func loadGraph(_ query: CloudGraphQuery, authorization: String) async throws -> CloudGraphResponse {
+        try await CloudGraphTransport.load(query, baseURL: baseUrl, authorization: authorization, session: graphSession)
+    }
+
+    init(baseUrl: URL, graphSession: URLSession) {
+        self.baseUrl = baseUrl
+        self.graphSession = graphSession
+        super.init()
     }
 
     public func register(
