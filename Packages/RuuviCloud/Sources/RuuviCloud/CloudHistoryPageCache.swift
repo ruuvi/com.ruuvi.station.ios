@@ -123,11 +123,13 @@ public actor CloudHistoryPageCache {
     public func candidates(scope: String, sensor: String, now: Date = Date()) throws -> [Entry] {
         try open()
         return try entries(scope: scope, sensorKey: hash(sensor.uppercased()))
-            .filter { now.timeIntervalSince($0.created) >= -60 }.sorted {
-            // A later authoritative refresh wins even if the 24-hour split changed its mode.
-            if $0.created != $1.created { return $0.created > $1.created }
-            return $0.mode == .dense && $1.mode != .dense
-        }
+            .enumerated().filter { now.timeIntervalSince($0.element.created) >= -60 }.sorted {
+            // Index order persists the last write when response timestamps tie.
+            let a = $0.element, b = $1.element
+            if a.created != b.created { return a.created > b.created }
+            if a.mode != b.mode { return a.mode == .dense }
+            return $0.offset > $1.offset
+        }.map(\.element)
     }
     public func isFresh(_ entry: Entry, since date: Date) -> Bool { entry.created >= date }
     private func load(_ entry: Entry, sensor: String) throws -> CachedPage? {
@@ -194,9 +196,9 @@ public actor CloudHistoryPageCache {
         var combined = CachedPage(page: page, decoderKey: decoderKey, values: values)
         var bounds = covered
         var created = now
-        var replaced = Set(current.filter { $0.mode == query.mode && $0.lower >= covered.lowerBound && $0.upper <= covered.upperBound }.map(\.id))
+        var replaced = Set(current.filter { $0.mode == query.mode && $0.created <= now && $0.lower >= covered.lowerBound && $0.upper <= covered.upperBound }.map(\.id))
         // Compact small adjacent delta pages without inventing coverage across a gap.
-        for entry in current.reversed().filter({ $0.mode == query.mode && !replaced.contains($0.id) }).prefix(32) {
+        for entry in current.reversed().filter({ $0.mode == query.mode && $0.created <= now && !replaced.contains($0.id) }).prefix(32) {
             guard entry.lower <= bounds.upperBound + 1, entry.upper + 1 >= bounds.lowerBound,
                   max(entry.upper, bounds.upperBound) - min(entry.lower, bounds.lowerBound) <= 1096 * 86400,
                   !current.contains(where: { $0.id != entry.id && !replaced.contains($0.id)
@@ -220,7 +222,8 @@ public actor CloudHistoryPageCache {
         let entry = Entry(id: UUID(), scope: scope, sensor: sensorKey, mode: query.mode,
                           lower: bounds.lowerBound, upper: bounds.upperBound, created: created, bytes: data.count)
         try atomic(data, at: file(entry))
-        try commit(remaining + [entry], scope: scope, sensorKey: sensorKey)
+        do { try commit(remaining + [entry], scope: scope, sensorKey: sensorKey) }
+        catch { try? FileManager.default.removeItem(at: file(entry)); throw error }
         for old in current where replaced.contains(old.id) { try? FileManager.default.removeItem(at: file(old)) }
     }
     public func prune(sensor: String, before cutoff: Int64,
@@ -237,13 +240,13 @@ public actor CloudHistoryPageCache {
             let current = try indexes[directory] ?? decodeIndex(at: index)
             let expired = current.filter { $0.lower < cutoff }
             guard let first = expired.first else { continue }
-            var updated = current.filter { $0.lower >= cutoff }
+            var replacements: [UUID: Entry] = [:]
             var prepared: [Entry] = []
             var committed = false
             defer {
                 // An intervening upgrade/unknown plan leaves the old index and
                 // pages intact. Only discard our unpublished replacement files.
-                if !committed { for entry in prepared { try? FileManager.default.removeItem(at: file(entry)) } }
+                for entry in committed ? expired : prepared { try? FileManager.default.removeItem(at: file(entry)) }
             }
             for entry in expired where entry.upper >= cutoff {
                 try Task.checkCancellation()
@@ -254,16 +257,19 @@ public actor CloudHistoryPageCache {
                 let data = try JSONEncoder().encode(trimmed)
                 let next = Entry(id: UUID(), scope: entry.scope, sensor: sensorKey, mode: entry.mode,
                                  lower: cutoff, upper: entry.upper, created: entry.created, bytes: data.count)
-                try atomic(data, at: file(next)); updated.append(next); prepared.append(next)
+                try atomic(data, at: file(next)); replacements[entry.id] = next; prepared.append(next)
             }
             try Task.checkCancellation()
             // Decode/encode files outside the plan lock. Only publishing the new
             // index shares the sensor write transaction; unlink obsolete files afterward.
-            committed = try authorize {
+            let updated = current.compactMap { $0.lower >= cutoff ? $0 : replacements[$0.id] }
+            let allowed = try authorize {
                 try commit(updated, scope: first.scope, sensorKey: sensorKey)
+                // Authorization can throw when its database transaction finishes.
+                // Keep any pages already referenced by the published file index.
+                committed = true
             }
-            if !committed { return }
-            for entry in expired { try? FileManager.default.removeItem(at: file(entry)) }
+            if !allowed { return }
         }
     }
     public func remove(scope: String, sensor: String) throws {

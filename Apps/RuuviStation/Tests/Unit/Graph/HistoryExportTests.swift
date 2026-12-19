@@ -9,6 +9,17 @@ import XCTest
 
 @MainActor
 final class HistoryExportTests: XCTestCase {
+    func testCompletedExportIsRemovedIfSharingIsCancelledOrUnauthorized() async throws {
+        let exporter = try XCTUnwrap(AppAssembly.shared.assembler.resolver.resolve(RuuviServiceExport.self) as? RuuviServiceHistoryExport)
+        for error: Error in [CancellationError(), CocoaError(.fileReadNoPermission)] {
+            let url = try await exporter.historyLog(name: "Synthetic late cancellation", version: 5, settings: nil, xlsx: false,
+                                                   source: Self.source(count: 10))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertThrowsError(try CloudHistoryRecordExporter.validateForSharing(url) { throw error })
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path))
+        }
+    }
+
     func testCSVExportsUnderlyingReadingsBeyondThePlotBudget() async throws {
         let exporter = try XCTUnwrap(AppAssembly.shared.assembler.resolver.resolve(RuuviServiceExport.self) as? RuuviServiceHistoryExport)
         let count = 10_001

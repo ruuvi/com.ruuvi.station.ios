@@ -359,6 +359,95 @@ extension CloudHistoryPaginationTests {
         }
     }
 
+    func testDelayedOlderResponsesCannotReplaceNewerReadingsOrEmptyCoverage() async throws {
+        for empty in [false, true] {
+            let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+            let cache = CloudHistoryPageCache(directory: root)
+            let query = try CloudHistoryPageQuery(sensor: sensor, since: 100, until: 300, mode: .dense)
+            let newer: [CloudHistoryPage.Reading] = empty ? [] : [.init(timestamp: 200, data: "02", rssi: nil)]
+            try await cache.save(.init(sensor: sensor, measurements: newer), query: query,
+                covered: 100...300, scope: "ordered", now: Date(timeIntervalSince1970: 2000))
+            try await cache.save(.init(sensor: sensor, measurements: [.init(timestamp: 200, data: "01", rssi: nil)]),
+                query: query, covered: 100...300, scope: "ordered", now: Date(timeIntervalSince1970: 1000))
+            var rows: [CloudHistoryPage.Reading] = []
+            let graph = try CloudGraphQuery(sensors: [sensor], since: 100, until: 300)
+            try await CloudHistoryPageReader.read(query: graph, scope: "ordered", cache: cache,
+                load: { _ in XCTFail("Already covered"); throw CancellationError() }, consume: { page, _ in rows += page.measurements })
+            XCTAssertEqual(rows.map(\.data), empty ? [] : ["02"])
+        }
+    }
+
+    func testEqualTimestampWriteOrderSurvivesPruningAndRestart() async throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        for (bounds, value): (ClosedRange<Int64>, String) in [(100...1700, "01"), (1000...2600, "02")] {
+            let query = try CloudHistoryPageQuery(sensor: sensor, since: bounds.lowerBound, until: bounds.upperBound, mode: .dense)
+            let rows = (0..<1500).reversed().map { CloudHistoryPage.Reading(timestamp: bounds.lowerBound + Int64($0), data: value, rssi: nil) }
+            try await cache.save(.init(sensor: sensor, measurements: rows), query: query, covered: bounds,
+                                 scope: "ties", now: Date(timeIntervalSince1970: 3000))
+        }
+        try await cache.prune(sensor: sensor, before: 500)
+        let reopened = CloudHistoryPageCache(directory: root)
+        var rows: [CloudHistoryPage.Reading] = []
+        try await CloudHistoryPageReader.read(query: .init(sensors: [sensor], since: 1000, until: 1100),
+            scope: "ties", cache: reopened, load: { _ in XCTFail("Already covered"); throw CancellationError() },
+            consume: { page, _ in rows += page.measurements })
+        XCTAssertEqual(rows.count, 101)
+        XCTAssertTrue(rows.allSatisfy { $0.data == "02" })
+    }
+
+    func testFailedIndexPublicationRemovesOnlyTheUnpublishedPage() async throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let query = try CloudHistoryPageQuery(sensor: sensor, since: 100, until: 200, mode: .dense)
+        let page = CloudHistoryPage(sensor: sensor, measurements: [.init(timestamp: 200, data: "01", rssi: nil)])
+        try await cache.save(page, query: query, covered: 100...200, scope: "index")
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.allObjects.compactMap { $0 as? URL }
+        let index = try XCTUnwrap(files.first { $0.lastPathComponent == "index.json" })
+        let bytes = try Data(contentsOf: index)
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        try Data().write(to: index.appendingPathComponent("block"))
+        do { try await cache.save(page, query: query, covered: 100...200, scope: "index"); XCTFail("Expected publication failure") }
+        catch { }
+        try FileManager.default.removeItem(at: index)
+        try bytes.write(to: index)
+        let remaining = try FileManager.default.contentsOfDirectory(at: index.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        XCTAssertEqual(remaining.filter { $0.pathExtension == "json" }.count, 2, "Only the original index and raw page remain")
+        let reopened = CloudHistoryPageCache(directory: root)
+        let entries = try await reopened.candidates(scope: "index", sensor: sensor)
+        let stored = try await reopened.read(XCTUnwrap(entries.first), sensor: sensor)
+        XCTAssertEqual(stored?.page.measurements.map(\.data), ["01"])
+    }
+
+    func testPrunedPagesSurviveAnAuthorizationErrorAfterIndexPublication() async throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CloudHistoryPageCache(directory: root)
+        let query = try CloudHistoryPageQuery(sensor: sensor, since: 100, until: 200, mode: .dense)
+        let readings = [200, 100].map { CloudHistoryPage.Reading(timestamp: Int64($0), data: "00", rssi: nil) }
+        try await cache.save(.init(sensor: sensor, measurements: readings), query: query,
+                             covered: 100...200, scope: "prune", now: Date(timeIntervalSince1970: 1000))
+        var publications = 0
+        do {
+            try await cache.prune(sensor: sensor, before: 150) { publish in
+                try publish()
+                publications += 1
+                if publications == 2 { throw CocoaError(.fileWriteUnknown) }
+                return true
+            }
+            XCTFail("Expected transaction completion to fail")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteUnknown) }
+        let reopened = CloudHistoryPageCache(directory: root)
+        let entries = try await reopened.candidates(scope: "prune", sensor: sensor)
+        let entry = try XCTUnwrap(entries.first)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entry.lower...entry.upper, 150...200)
+        let page = try await reopened.read(entry, sensor: sensor)
+        XCTAssertEqual(page?.page.measurements.map(\.timestamp), [200])
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.allObjects.compactMap { $0 as? URL }
+        XCTAssertEqual(files.filter { $0.pathExtension == "json" }.count, 2)
+    }
+
     func testPreviewPruningStagesBeforeAuthorizationAndPreservesFilesWhenDenied() async throws {
         let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
         let cache = CloudHistoryPageCache(directory: root)

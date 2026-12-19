@@ -116,6 +116,17 @@ extension HistoryRetentionTests {
 
 #if !SWIFT_PACKAGE
 final class PruningOperationCancellationTests: XCTestCase {
+    func testArchiveFailureDoesNotBlockRecordsButCancellationDoes() async throws {
+        var records = 0
+        try await RuuviTagDataPruningOperation.pruneStores(archive: { throw CocoaError(.fileReadCorruptFile) }, records: { records += 1 })
+        XCTAssertEqual(records, 1)
+        do {
+            try await RuuviTagDataPruningOperation.pruneStores(archive: { throw CancellationError() }, records: { records += 1 })
+            XCTFail("Cancellation must propagate")
+        } catch is CancellationError { }
+        XCTAssertEqual(records, 1)
+    }
+
     func testCancelBeforeStartDoesNotRunWork() {
         let operation = RuuviTagDataPruningOperation { _ in XCTFail("Cancelled work ran") }
         operation.cancel()

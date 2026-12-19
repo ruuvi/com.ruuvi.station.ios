@@ -184,20 +184,18 @@ public struct CloudHistoryStatisticsDisplay: Sendable {
 }
 
 public extension CloudGraphSeries {
-    /// Retain an already-loaded plot when disposable raw pages were evicted. Only new tail readings replace it.
+    /// Retain an already-loaded plot when disposable raw pages were evicted. The newly checked tail, including its late-arrival overlap, replaces it.
     /// Statistics remain explicitly partial and always come from actual available readings, not these plot samples.
     func preservingLoadedHistory(_ previous: CloudGraphSeries) -> CloudGraphSeries {
         guard var history, history.statisticsPartial, let prior = previous.history else { return self }
         var result = self
         var merged: [CloudGraphMetricName: [CloudGraphSample]] = [:]
         for metric in Set(prior.samples.keys).union(history.samples.keys) {
-            let old = prior.samples[metric, default: []].filter { since <= $0.timestamp && $0.timestamp <= until }
-            let tail = history.samples[metric, default: []].filter { $0.timestamp > previous.until }
-            var offset = 0
-            if let last = old.last, let first = tail.first {
-                offset = last.segment + (first.timestamp - last.timestamp > 3600 ? 1 : 0) - first.segment
+            let checked = loadedRanges ?? []
+            let old = prior.samples[metric, default: []].filter { row in
+                since <= row.timestamp && row.timestamp <= until && !checked.contains { $0.contains(row.timestamp) }
             }
-            let points = old + tail.map { CloudGraphSample(timestamp: $0.timestamp, value: $0.value, segment: $0.segment + offset) }
+            let points = Self.joinLiveSamples(old: old, fresh: history.samples[metric, default: []])
             merged[metric] = Self.reduceLiveSamples(points, since: since, until: until)
         }
         history = CloudHistoryPlot(range: history.range, samples: merged, totals: history.totals, counts: history.counts, statisticsPartial: true)
@@ -210,6 +208,21 @@ public extension CloudGraphSeries {
         }
         result.loadedRanges = coverage.ranges
         return result
+    }
+    /// Segment IDs are local to each plot. Preserve each source's real gaps and
+    /// join across the refreshed boundary only when the readings are within an hour.
+    private static func joinLiveSamples(old: [CloudGraphSample], fresh: [CloudGraphSample]) -> [CloudGraphSample] {
+        let rows = (old.map { ($0, false) } + fresh.map { ($0, true) }).sorted { $0.0.timestamp < $1.0.timestamp }
+        var segment = 0
+        return rows.enumerated().map { index, item in
+            let (row, source) = item
+            if index > 0 {
+                let (before, previousSource) = rows[index - 1]
+                let joined = source == previousSource ? before.segment == row.segment : row.timestamp - before.timestamp <= 3600
+                if !joined { segment += 1 }
+            }
+            return CloudGraphSample(timestamp: row.timestamp, value: row.value, segment: segment)
+        }
     }
     private static func reduceLiveSamples(_ points: [CloudGraphSample], since: Int64, until: Int64) -> [CloudGraphSample] {
         guard points.count > CloudHistorySampler.maximumPoints else { return points }

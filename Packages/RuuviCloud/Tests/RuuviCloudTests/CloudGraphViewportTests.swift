@@ -12,6 +12,18 @@ final class CloudGraphViewportTests: XCTestCase {
         })
     }
 
+    func testFailedPartialDetailRetainsReadingsAndCanRetryTheSameWindow() throws {
+        var viewport = CloudGraphViewport(overview: series())
+        let request = try XCTUnwrap(viewport.move(to: 110...180))
+        XCTAssertTrue(viewport.accept(series(since: 110, until: 180), for: request, complete: false))
+        viewport.fail(request)
+        XCTAssertNotNil(viewport.detail)
+        let retry = try XCTUnwrap(viewport.move(to: 110...180))
+        XCTAssertNotEqual(retry.id, request.id)
+        XCTAssertTrue(viewport.accept(series(since: 110, until: 180), for: retry))
+        XCTAssertNil(viewport.move(to: 110...180))
+    }
+
     func testZoomRoundsOutwardsAndKeepsFullTimeline() throws {
         var viewport = CloudGraphViewport(overview: series(since: 100, until: 63_072_100))
         let request = try XCTUnwrap(viewport.move(to: 123.7...345.1))
@@ -115,6 +127,17 @@ extension CloudGraphViewportTests {
         var result = sampler.series
         result.loadedRanges = [range]
         return result
+    }
+
+    func testAuthoritativeEmptyDetailBreaksAnOlderContinuousOverview() throws {
+        let values: [(Int64, Double)] = stride(from: Int64(0), through: 20_000, by: 60).map { ($0, 20) }
+        var viewport = CloudGraphViewport(overview: try rawSeries(0...20_000, values))
+        let request = try XCTUnwrap(viewport.move(to: 5000...15_000))
+        XCTAssertTrue(viewport.accept(try rawSeries(5000...15_000, []), for: request))
+        let segments = viewport.segments(.temperature)
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertTrue(segments[0].allSatisfy { $0.timestamp < 5000 })
+        XCTAssertTrue(segments[1].allSatisfy { $0.timestamp > 15_000 })
     }
 
     func testRawDetailKeepsContinuousLineThroughBothViewportEdges() throws {

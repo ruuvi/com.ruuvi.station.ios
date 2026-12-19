@@ -4,6 +4,16 @@ import RuuviCloud
 import RuuviOntology
 
 enum CloudHistoryRecordExporter {
+    /// The writer has handed ownership to the caller. A last-moment cancellation or
+    /// account change must still remove the completed file before it can be shared.
+    static func validateForSharing(_ url: URL, validate: () throws -> Void) throws {
+        do { try validate() }
+        catch {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            throw error
+        }
+    }
+
     static func record(_ row: CloudHistoryPage.Reading, sensor: String) throws -> AnyRuuviTagSensorRecord {
         guard let tag = Ruuvi.decoder.decodeNetwork(uuid: sensor, rssi: row.rssi ?? 127,
             isConnectable: true, payload: row.data)?.ruuvi?.tag else {
@@ -24,7 +34,7 @@ enum CloudHistoryRecordExporter {
                      consume: @escaping ([RuuviTagSensorRecord]) throws -> Void) async throws {
         let load = CloudHistoryStream.scopedLoad(scope: scope, currentScope: { cloud.historyCacheScope },
                                                  load: { try await cloud.loadHistoryPage($0) })
-        try await CloudHistoryPageReader.read(query: query, scope: scope, refresh: .init(), load: load) { page, range in
+        try await CloudHistoryPageReader.read(query: query, scope: scope, refresh: .init(recentHours: 1), load: load) { page, range in
             try Task.checkCancellation()
             guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
             let records = try page.measurements.map { try record($0, sensor: page.sensor) }

@@ -1,13 +1,41 @@
 @testable import station
 @testable import RuuviLocal
 import DGCharts
-import RuuviCloud
+@testable import RuuviCloud
 import RuuviOntology
 import UIKit
 import XCTest
 
 @MainActor
 final class CloudGraphStyleTests: XCTestCase {
+    func testSummaryEntriesKeepBucketGapsInsteadOfUsingTheRawHourRule() throws {
+        let settings = RuuviLocalSettingsUserDefaults()
+        for (resolution, times, expected): (Int64, [Int64], [Int]) in [(60, [0, 120], [0, 1]), (86400, [0, 86400], [0, 0])] {
+            let points = times.map { CloudGraphPoint(timestamp: $0, metrics: ["temperature": .init(mean: 20, min: 20, max: 20, count: 1, last: nil)]) }
+            let series = CloudGraphSeries(sensor: "AA:BB:CC:DD:EE:FF", name: "Synthetic", since: 0, until: 172800,
+                resolutionSeconds: resolution, offsetTemperature: 0, offsetHumidity: 0, offsetPressure: 0, points: points)
+            let data = try XCTUnwrap(CloudGraphAdapter.model(viewport: .init(overview: series),
+                variant: .init(type: .temperature), settings: settings)?.chartData)
+            let entries = try XCTUnwrap(data.dataSets.first as? LineChartDataSet).entries
+            XCTAssertEqual(entries.compactMap { ($0.data as? HistoryChartSegment)?.id }, expected)
+        }
+    }
+
+    func testSingletonCachedIslandIsVisibleWithAlertShadingAndDotsOff() throws {
+        let settings = RuuviLocalSettingsUserDefaults(); let dots = settings.chartDrawDotsOn
+        defer { settings.chartDrawDotsOn = dots }; settings.chartDrawDotsOn = false
+        let query = try CloudGraphQuery(sensors: ["AA:BB:CC:DD:EE:FF"], since: 0, until: 28800, metrics: [.temperature])
+        var sampler = CloudHistorySampler(query: query)
+        sampler.addPage([(7200, [.temperature: 20]), (20000, [.temperature: 20]), (20060, [.temperature: 21])])
+        var overview = sampler.series; overview.loadedRanges = [7000...7400, 19000...21000]
+        let data = try XCTUnwrap(CloudGraphAdapter.model(viewport: .init(overview: overview), variant: .init(type: .temperature),
+            settings: settings, lowerAlertValue: 19, upperAlertValue: 22, showAlertRangeInGraph: true)?.chartData)
+        XCTAssertEqual(data.dataSets.map(\.entryCount), [1, 2])
+        XCTAssertFalse(try XCTUnwrap(data.dataSets.first as? LineChartDataSet).drawCirclesEnabled)
+        let withoutIsland = LineChartData(dataSets: Array(data.dataSets.dropFirst()))
+        XCTAssertNotEqual(render(data, zoomed: false).pngData(), render(withoutIsland, zoomed: false).pngData())
+    }
+
     func testActualReadingPlotsMatchProductionGapStyle() throws {
         let settings = RuuviLocalSettingsUserDefaults()
         let savedDots = settings.chartDrawDotsOn

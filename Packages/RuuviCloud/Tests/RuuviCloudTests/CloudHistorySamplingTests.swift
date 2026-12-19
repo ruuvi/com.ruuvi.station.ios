@@ -120,3 +120,26 @@ extension CloudHistorySamplingTests {
         XCTAssertEqual(viewport.statisticsPreview(.temperature, in: 120...180).phase, .failed)
     }
 }
+
+
+extension CloudHistorySamplingTests {
+    func testPartialTailReplacesCheckedOverlapIncludingAnEmptyAuthoritativeAnswer() throws {
+        let query = try CloudGraphQuery(sensors: ["AA:BB:CC:DD:EE:FF"], since: 0, until: 1100, metrics: [.temperature])
+        var previous = CloudHistorySummary(query: query).series
+        previous.history = .init(range: 0...1100, samples: [.temperature: [
+            .init(timestamp: 100, value: 10, segment: 0), .init(timestamp: 950, value: 20, segment: 0)
+        ]], totals: [:], counts: [:])
+        previous.loadedRanges = [0...1100]
+        for fresh in [[], [CloudGraphSample(timestamp: 950, value: 30, segment: 0),
+                            CloudGraphSample(timestamp: 1000, value: 40, segment: 0)]] {
+            var update = CloudHistorySummary(query: query).series
+            update.history = .init(range: 0...1100, samples: [.temperature: fresh], totals: [:], counts: [:], statisticsPartial: true)
+            update.loadedRanges = [900...1100]
+            let merged = update.preservingLoadedHistory(previous)
+            XCTAssertEqual(merged.samples(.temperature).map(\.timestamp), [100] + fresh.map(\.timestamp))
+            XCTAssertEqual(merged.samples(.temperature).map(\.value), [10] + fresh.map(\.value))
+            XCTAssertEqual(merged.samples(.temperature).map(\.segment), Array(repeating: 0, count: fresh.count + 1))
+            XCTAssertTrue(merged.history?.statisticsPartial == true)
+        }
+    }
+}

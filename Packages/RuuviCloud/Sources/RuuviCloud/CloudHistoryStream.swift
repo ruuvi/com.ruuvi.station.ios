@@ -32,6 +32,15 @@ public enum CloudHistoryStream {
     }
 
     public struct Refresh: Sendable {
+        /// Gateway delivery can trail a reading's timestamp. Recheck this small overlap;
+        /// the rest of the saved history remains authoritative.
+        public static let liveOverlap: Int64 = 300
+        public static func tail(after end: Int64, now: Date) -> Refresh {
+            let start = max(0, end - liveOverlap)
+            var value = Refresh(since: start, started: now)
+            value.networkSince = start
+            return value
+        }
         public let since: Int64
         public let started: Date
         public var networkSince: Int64?
@@ -181,7 +190,7 @@ public enum CloudHistoryStream {
                 )
                 preview.cachedPages += 1
                 var reusable = missing
-                if let refresh, refresh.networkSince == nil, refresh.since != .max,
+                if let refresh, refresh.since != .max,
                     !(await cache.isFresh(entry, since: refresh.started)) {
                     hasStaleRecent = hasStaleRecent || missing.contains { $0.upperBound >= refresh.since }
                     reusable = missing.compactMap { range in

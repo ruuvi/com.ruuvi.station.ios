@@ -64,7 +64,7 @@ public struct CloudGraphViewport: Sendable {
               series.until >= series.since, series.until <= request.window.until else { return false }
         historyFailed = false
         detail = series
-        detailWindow = request.window
+        detailWindow = complete ? request.window : nil
         if complete { pending = nil }
         return true
     }
@@ -210,6 +210,15 @@ public struct CloudGraphViewport: Sendable {
             return first.timestamp...last.timestamp
             }
         }
+        // A newer, authoritative empty interval overrides continuity inferred
+        // from an older reduced plot. Do not bridge a confirmed hour-long gap.
+        let empty = displaySeries.flatMap { series -> [ClosedRange<Int64>] in
+            var populated = CloudHistoryRanges()
+            for rows in Dictionary(grouping: series.samples(metric), by: \.segment).values {
+                if let first = rows.first, let last = rows.last { populated.insert(first.timestamp...last.timestamp) }
+            }
+            return (series.loadedRanges ?? [series.since...series.until]).flatMap { populated.missing(in: $0) }
+        }
         var result: [[CloudGraphSample]] = []
         var previous: Located?
         for point in byTime.values.sorted(by: { $0.sample.timestamp < $1.sample.timestamp }) {
@@ -224,7 +233,9 @@ public struct CloudGraphViewport: Sendable {
                     }
                 }
                 // Never bridge an interval whose raw pages have not been loaded.
-                joins = joins && coverage.missing(in: range).isEmpty
+                joins = joins && coverage.missing(in: range).isEmpty && !empty.contains {
+                    min($0.upperBound, range.upperBound) - max($0.lowerBound, range.lowerBound) >= 3600
+                }
             }
             if joins { result[result.count - 1].append(point.sample) }
             else { result.append([point.sample]) }

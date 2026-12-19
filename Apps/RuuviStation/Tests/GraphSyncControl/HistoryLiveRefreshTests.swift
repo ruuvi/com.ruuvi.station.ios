@@ -49,7 +49,7 @@ final class HistoryLiveRefreshTests: XCTestCase {
             }
             let requests = await source.requests
             XCTAssertFalse(requests.isEmpty)
-            XCTAssertTrue(requests.allSatisfy { $0.since > previousUntil && $0.until <= Int64(now.timeIntervalSince1970) })
+            XCTAssertTrue(requests.allSatisfy { $0.since >= previousUntil - CloudHistoryStream.Refresh.liveOverlap && $0.until <= Int64(now.timeIntervalSince1970) })
             let updated = try XCTUnwrap(loader.viewport)
             XCTAssertEqual(updated.timeline.until, Int64(now.timeIntervalSince1970))
             XCTAssertTrue(updated.overview.samples(.temperature).contains { $0.timestamp <= previousUntil })
@@ -289,7 +289,7 @@ extension HistoryLiveRefreshTests {
         XCTAssertTrue(requests.isEmpty)
     }
 
-    func testExplicitSyncRequestsOnlyTheNewTailWithoutWaitingForTheMinuteTimer() async throws {
+    func testExplicitSyncRechecksTheRecentHourWithoutWaitingForTheMinuteTimer() async throws {
         var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         let source = LiveRefreshSource()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -313,7 +313,7 @@ extension HistoryLiveRefreshTests {
         }
         let requests = await source.requests
         XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(requests.first?.since, previousUntil + 1)
+        XCTAssertEqual(requests.first?.since, previousUntil - 3600 + 5)
         XCTAssertEqual(requests.first?.until, previousUntil + 5)
     }
 
@@ -333,5 +333,68 @@ private actor SyncedHistoryRecords {
         .init(readings: values.keys.filter { range.contains($0) }.sorted(by: >).map {
             ($0, [.temperature: values[$0]!])
         }, next: nil)
+    }
+}
+
+
+extension HistoryLiveRefreshTests {
+    func testEnablingAMetricRebuildsItsValuesFromSavedReadings() async throws {
+        let source = LiveRefreshSource()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "metrics" },
+            cache: .init(directory: root), callbacks: .init(changed: { _, _ in }, progress: { _ in },
+                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }),
+            clock: { Date(timeIntervalSince1970: 1_800_000_000) })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature], selected: 100...200,
+                     decode: { _, _ in [.temperature: 20] })
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        loader.move(to: 140...180)
+        await waitForSyncRefresh { loader.viewport?.pending == nil }
+        await source.reset()
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 1, metrics: [.temperature, .humidity], selected: 100...200,
+                     decode: { _, _ in [.temperature: 20, .humidity: 50] })
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        XCTAssertEqual(loader.viewport?.visible, .init(since: 140, until: 180), "Changing metrics must preserve the zoom")
+        loader.move(to: 100...200)
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        XCTAssertEqual(loader.viewport?.overview.samples(.humidity).map(\.value), [50, 50])
+        let requests = await source.requests
+        XCTAssertTrue(requests.isEmpty, "Adding a metric should reuse raw archived readings")
+    }
+
+    func testMinuteRefreshFindsLateUploadsWithoutDownloadingTheWholeHistory() async throws {
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = Int64(now.timeIntervalSince1970)
+        let source = DelayedUploadHistorySource(times: [end - 60])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "late-upload" },
+            cache: .init(directory: root), callbacks: .init(changed: { _, _ in }, progress: { _ in },
+                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }), clock: { now })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 240, metrics: [.temperature], decode: { _, _ in [.temperature: 20] })
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        await source.append(end - 30)
+        now = now.addingTimeInterval(61)
+        loader.refresh(silent: true)
+        await waitForSyncRefresh { loader.viewport?.timeline.until == end + 61 }
+        XCTAssertTrue(loader.viewport?.overview.samples(.temperature).contains { $0.timestamp == end - 30 } == true)
+        let requests = await source.requests
+        XCTAssertFalse(requests.isEmpty)
+        XCTAssertTrue(requests.allSatisfy { $0.since >= end - 300 }, "Only the unsettled recent tail should be checked")
+    }
+}
+
+private actor DelayedUploadHistorySource {
+    var times: [Int64]
+    var requests: [CloudHistoryPageQuery] = []
+    init(times: [Int64]) { self.times = times }
+    func append(_ time: Int64) { times.append(time); requests.removeAll() }
+    func load(_ query: CloudHistoryPageQuery) -> CloudHistoryPage {
+        requests.append(query)
+        return .init(sensor: query.sensor, measurements: times.filter { query.since...query.until ~= $0 }
+            .sorted(by: >).map { .init(timestamp: $0, data: "00", rssi: nil) })
     }
 }

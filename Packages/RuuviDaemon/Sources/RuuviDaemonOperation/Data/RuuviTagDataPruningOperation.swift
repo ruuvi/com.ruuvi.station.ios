@@ -48,6 +48,14 @@ class RuuviTagDataPruningOperation: AsyncOperation {
         state = .finished
     }
 
+    static func pruneStores(archive: () async throws -> Void, records: () async throws -> Void) async throws {
+        do { try await archive() }
+        catch is CancellationError { throw CancellationError() }
+        catch { /* A damaged archive must not block independent SQLite retention. */ }
+        try Task.checkCancellation()
+        try await records()
+    }
+
     private static func prune(id: String, storage: RuuviStorage, cancelled: @escaping () -> Bool) async throws {
         // Resolve the plan when this operation actually runs, not when queued.
         let sensor: AnyRuuviTagSensor = try await withCheckedThrowingContinuation { continuation in
@@ -61,15 +69,17 @@ class RuuviTagDataPruningOperation: AsyncOperation {
                 isCloud: sensor.isCloud, maxHistoryDays: sensor.maxHistoryDays
             )
         else { return }
-        if #available(iOS 15.0, macOS 12.0, *) {
-            try await CloudHistoryPageCache.shared.prune(sensor: id, before: Int64(cutoff.timeIntervalSince1970)) {
-                mutation in
-                guard !cancelled(), let authorizer = storage as? HistoryPruningAuthorization else { return false }
-                return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
+        try await pruneStores(archive: {
+            if #available(iOS 15.0, macOS 12.0, *) {
+                try await CloudHistoryPageCache.shared.prune(sensor: id, before: Int64(cutoff.timeIntervalSince1970)) {
+                    mutation in
+                    guard !cancelled(), let authorizer = storage as? HistoryPruningAuthorization else { return false }
+                    return try authorizer.authorizeHistoryPruning(id, before: cutoff, mutation: mutation)
+                }
             }
-        }
-        try Task.checkCancellation()
-        try await (storage as? HistoryRecordPruner)?.pruneHistory(id, before: cutoff, cancelled: cancelled)
+        }, records: {
+            try await (storage as? HistoryRecordPruner)?.pruneHistory(id, before: cutoff, cancelled: cancelled)
+        })
     }
 }
 

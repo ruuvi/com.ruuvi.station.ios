@@ -79,11 +79,19 @@ final class PaginatedCloudGraphLoader {
             if overviewTask == nil && detailTask == nil && timer?.isValid != true { refresh(silent: overviewComplete) }
             return
         }
+        // Metric changes reuse the current drawing and zoom while raw
+        // archived readings are decoded again. Changing sensor or duration still resets.
+        let retained: CloudGraphViewport?
+        if let query, query.sensors == [sensor], self.selected == selected, currentScope == scope,
+           decoderRevision == revision, selected != nil || query.until - query.since == Int64(hours) * 3600 {
+            retained = viewport
+        } else { retained = nil }
         stop(clear: true)
         self.selected = selected
+        refreshPolicy = .init(recentHours: 1, now: clock())
         decoderRevision = revision
         currentScope = scope
-        let until = Int64(clock().timeIntervalSince1970)
+        let until = retained?.timeline.until ?? Int64(clock().timeIntervalSince1970)
         do {
             let query = try CloudGraphQuery(sensors: [sensor], since: selected?.lowerBound ?? max(0, until - Int64(hours) * 3600),
                                             until: selected?.upperBound ?? until, metrics: metrics)
@@ -92,15 +100,20 @@ final class PaginatedCloudGraphLoader {
             let selection = selected.map { "fixed:\($0.lowerBound):\($0.upperBound)" } ?? "rolling:\(hours)"
             let key = "plot-v1|\(revision)|\(metrics.map(\.rawValue).joined(separator: ","))|\(selection)"
             previewKey = key
-            let saved = cache.previews.peek(scope: scope, key: key, query: query)
+            let saved = cache.previews.peek(scope: scope, key: key, query: query) ?? retained?.overview
             holdingPreview = saved != nil
             var viewport = CloudGraphViewport(overview: saved ?? CloudHistorySummary(query: query).series)
             viewport.historyLoading = true
             self.viewport = viewport
             // Returning to a sensor paints its ready plot synchronously, before file or network work.
             progress(nil)
-            changed(viewport, false)
-            fetchOverview()
+            if let retained, retained.isZoomed {
+                move(to: retained.visible.range)
+                if let viewport = self.viewport { changed(viewport, true) }
+            } else {
+                changed(viewport, false)
+                fetchOverview()
+            }
         } catch { handle(error) }
     }
 
@@ -122,7 +135,7 @@ final class PaginatedCloudGraphLoader {
         detailTask?.cancel(); detailTask = nil
         timer?.invalidate(); timer = nil
         holdingPreview = false; pendingDisplay = false
-        refreshPolicy = CloudHistoryStream.Refresh()
+        refreshPolicy = .init(recentHours: 1, now: clock())
         if selected == nil, viewport?.isZoomed != true, let query {
             let now = Int64(clock().timeIntervalSince1970)
             if now > query.until {
@@ -219,7 +232,7 @@ final class PaginatedCloudGraphLoader {
             query = refreshed
             self.query = refreshed
         }
-        if !silent { overviewComplete = false }
+        if !silent { overviewComplete = false; viewport?.historyLoading = true }
         overviewTask = run(query, request: nil, silent: silent, reportFailure: reportFailure)
     }
 
@@ -230,8 +243,7 @@ final class PaginatedCloudGraphLoader {
         let previousSeries = request == nil ? viewport?.overview : viewport?.detail
         var policy = refreshPolicy
         if silent, let previousSeries {
-            policy = CloudHistoryStream.Refresh(since: previousSeries.until + 1, started: clock())
-            policy.networkSince = previousSeries.until + 1
+            policy = .tail(after: previousSeries.until, now: clock())
         }
         return Task { @MainActor [weak self] in
             guard let self, let scope, let decode else { return }
@@ -366,7 +378,11 @@ final class PaginatedCloudGraphLoader {
         if reportFailure || lostAccess { failed(error, lostAccess) }
     }
 
-    private func scheduleRefresh(after seconds: TimeInterval = 60) {
+
+}
+
+private extension PaginatedCloudGraphLoader {
+    func scheduleRefresh(after seconds: TimeInterval = 60) {
         timer?.invalidate()
         if let selected, selected.upperBound < Int64(Date().timeIntervalSince1970) - 300 { return }
         // Historical detail is only refreshed when revisited.
@@ -380,9 +396,7 @@ final class PaginatedCloudGraphLoader {
             self.refresh(silent: self.overviewComplete, reportFailure: false)
         }
     }
-}
 
-private extension PaginatedCloudGraphLoader {
     /// At most one screen on each side, capped at one day per side. Cache
     /// preparation can update drawing vertices during a gesture without changing
     /// the viewport or Y scale. Network look-ahead always follows visible detail.

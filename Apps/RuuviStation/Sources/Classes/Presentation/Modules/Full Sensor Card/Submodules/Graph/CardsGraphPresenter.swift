@@ -1511,6 +1511,7 @@ extension CardsGraphPresenter: CardsGraphViewInteractorOutput {
 
     private func rebuildChartData(updateView: Bool) {
         if usesCloudSummaries {
+            loadCloudHistory() // Visibility and unit changes also update the decoder's metric set.
             if let viewport = cloudGraph.viewport { renderCloudHistory(viewport) }
             return
         }
@@ -1761,8 +1762,11 @@ extension CardsGraphPresenter {
                         try await CloudHistoryRecordExporter.read(query: query, scope: scope, cloud: cloud,
                             localID: sensor.id, interactor: interactor, consume: consume)
                     }
-                try Task.checkCancellation()
-                guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
+                try CloudHistoryRecordExporter.validateForSharing(url) {
+                    try Task.checkCancellation()
+                    guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
+                    guard self?.view != nil else { throw CancellationError() }
+                }
                 self?.isExportingHistory = false
                 self?.view?.showExportSheet(with: url)
             } catch is CancellationError {

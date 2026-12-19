@@ -61,10 +61,9 @@ enum CloudGraphAdapter {
         // a lone segment is not a whole one-reading chart. The shared one-hour gap
         // rule draws small gap dots, stems and dashed hints without filling gaps.
         let segments = viewport.segments(metric)
-        let raw = viewport.overview.history != nil
         let entries = segments.enumerated().flatMap { index, segment in
             segment.map { ChartDataEntry(x: Double($0.timestamp), y: convert($0.value),
-                                         data: raw ? HistoryChartSegment(id: index) : nil) }
+                                         data: HistoryChartSegment(id: index)) }
         }.sorted { $0.x < $1.x }
         // Separate datasets prevent a line or fill across periods not downloaded yet.
         let sourceGroups: [[ChartDataEntry]] = [entries]

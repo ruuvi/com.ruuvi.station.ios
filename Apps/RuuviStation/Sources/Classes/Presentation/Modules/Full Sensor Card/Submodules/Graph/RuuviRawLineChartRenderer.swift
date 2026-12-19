@@ -205,7 +205,7 @@ class RuuviRawLineChartRenderer: LineChartRenderer {
         }
 
         // Handle lone points - completely separate vertical line segments
-        if dataSet.entryCount > 1 {
+        if (dataProvider.lineData?.entryCount ?? dataSet.entryCount) > 1 {
             for (startIdx, endIdx) in segments where startIdx == endIdx {
                 drawLonePoint(
                     context: context, dataSet: dataSet, index: startIdx, baselineY: baselineY,
