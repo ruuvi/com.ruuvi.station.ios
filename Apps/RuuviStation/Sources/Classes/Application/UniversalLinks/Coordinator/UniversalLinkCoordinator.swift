@@ -10,6 +10,8 @@ public enum WidgetDeepLinkMacIdKey: String {
 }
 
 protocol UniversalLinkCoordinator: AnyObject {
+    var pendingSensorCard: UniversalLinkPendingSensorCard { get }
     func processUniversalLink(url: URL)
     func processWidgetLink(macId: String)
+    func processPendingSensorCardLink()
 }

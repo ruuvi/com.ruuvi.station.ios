@@ -20,6 +20,13 @@ class UniversalLinkCoordinatorImpl {
     var ruuviUser: RuuviUser!
     var router: UniversalLinkRouter!
     var settings: RuuviLocalSettings!
+    var pendingSensorCard = UniversalLinkPendingSensorCard()
+    private var sensorCardRetry: DispatchWorkItem?
+    /// Where the search for the dashboard starts. There is none while the app
+    /// is not active. The root is used when an alert is on top.
+    var topViewController: () -> UIViewController? = {
+        UIApplication.shared.topViewController() ?? UIWindow.key?.rootViewController
+    }
 
     private var urlComponents: URLComponents!
 }
@@ -31,13 +38,25 @@ extension UniversalLinkCoordinatorImpl: UniversalLinkCoordinator {
         guard let urlComponents = URLComponents(
             url: url,
             resolvingAgainstBaseURL: false
-        ),
-            let path = UniversalLinkType(rawValue: urlComponents.path)
-        else {
+        ) else {
             return
         }
+        guard let path = UniversalLinkType(rawValue: urlComponents.path) else {
+            if let link = UniversalLinkSensorCard(url: url) {
+                pendingSensorCard.set(link)
+                processPendingSensorCardLink()
+            }
+            return
+        }
+        pendingSensorCard.clear()
         self.urlComponents = urlComponents
         detectViewController(for: path)
+    }
+
+    func processPendingSensorCardLink() {
+        DispatchQueue.main.async { [weak self] in
+            self?.openPendingSensorCardIfPossible()
+        }
     }
 
     func processWidgetLink(macId: String) {
@@ -65,6 +84,23 @@ extension UniversalLinkCoordinatorImpl: UniversalLinkCoordinator {
 // MARK: - Private
 
 extension UniversalLinkCoordinatorImpl {
+    private func openPendingSensorCardIfPossible() {
+        sensorCardRetry?.cancel()
+        sensorCardRetry = nil
+        // While inactive, wait for applicationDidBecomeActive to resume routing.
+        guard let link = pendingSensorCard.current(), let controller = topViewController() else { return }
+        if router.openSensorCard(for: link, from: controller) == .opened {
+            pendingSensorCard.clear()
+            return
+        }
+
+        // The target can arrive after the first dashboard update. An operation
+        // blocking navigation can also finish without any sensor updates.
+        let retry = DispatchWorkItem { [weak self] in self?.openPendingSensorCardIfPossible() }
+        sensorCardRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: retry)
+    }
+
     private func detectViewController(for path: UniversalLinkType) {
         DispatchQueue.main.async { [weak self] in
             guard let topViewController = UIApplication.shared.topViewController()

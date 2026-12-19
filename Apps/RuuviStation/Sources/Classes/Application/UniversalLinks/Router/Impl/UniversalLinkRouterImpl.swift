@@ -34,12 +34,60 @@ class UniversalLinkRouterImpl: UniversalLinkRouter {
             return
         }
 
-        let openCard = {
+        returnToDashboard(dashboardViewController) {
             dashboardViewController.output
                 .viewDidTriggerOpenSensorCardFromWidget(for: snapshot)
             settings.setCardToOpenFromWidget(for: nil)
         }
+    }
 
+    func openSensorCard(
+        for link: UniversalLinkSensorCard,
+        from transitionHandler: TransitionHandler
+    ) -> UniversalLinkSensorCardResult {
+        guard let rootViewController = transitionHandler as? UIViewController,
+              let dashboardViewController = resolveDashboardViewController(from: rootViewController),
+              let snapshot = link.snapshot(in: dashboardViewController.snapshots),
+              dashboardViewController.output?.canOpenSensorCard(for: snapshot) == true,
+              canReturnToDashboard(dashboardViewController) else {
+            return .deferred
+        }
+
+        returnToDashboard(dashboardViewController) {
+            dashboardViewController.output
+                .viewDidTriggerOpenSensorCard(for: snapshot, activeMenu: link.activeMenu)
+        }
+        return .opened
+    }
+
+    /// A programmatic pop or dismissal bypasses the card's back action and
+    /// UIKit's interactive dismissal checks. Check both before changing the stack.
+    func canReturnToDashboard(_ dashboard: UIViewController) -> Bool {
+        let navigation = dashboard.navigationController
+        let stack = navigation?.viewControllers ?? [dashboard]
+        guard navigation?.transitionCoordinator == nil else { return false }
+        for case let card as CardsBaseViewController in stack where card.output?.requiresSyncAbortConfirmation == true {
+            return false
+        }
+
+        var presented = stack.last?.presentedViewController ?? navigation?.presentedViewController
+        while let modal = presented {
+            guard !modal.isModalInPresentation, !modal.isBeingPresented, !modal.isBeingDismissed else {
+                return false
+            }
+            if let controller = modal.presentationController,
+               controller.delegate?.presentationControllerShouldDismiss?(controller) == false {
+                return false
+            }
+            presented = modal.presentedViewController
+        }
+        return true
+    }
+
+    private func returnToDashboard(
+        _ dashboardViewController: DashboardViewController,
+        completion: @escaping () -> Void
+    ) {
         if let navigationController = dashboardViewController.navigationController,
            navigationController.topViewController !== dashboardViewController {
             navigationController.popToViewController(dashboardViewController, animated: false)
@@ -47,10 +95,10 @@ class UniversalLinkRouterImpl: UniversalLinkRouter {
 
         if dashboardViewController.presentedViewController != nil {
             dashboardViewController.dismiss(animated: false) {
-                openCard()
+                completion()
             }
         } else {
-            openCard()
+            completion()
         }
     }
 

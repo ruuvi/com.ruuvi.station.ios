@@ -403,12 +403,18 @@ public final class RuuviServiceAppSettingsImpl: RuuviServiceAppSettings {
     @discardableResult
     public func set(profileLanguageCode: String) -> Future<String, RuuviServiceError> {
         let promise = Promise<String, RuuviServiceError>()
+        let language = Language(localeTag: profileLanguageCode) ?? .english
+        let timestamp = UserSettingTimestamp.current()
+        localSettings.cloudProfileLanguageCode = language.rawValue
+        if localSettings.language != language {
+            localSettings.language = language
+        }
         saveUserSetting(
             name: .profileLanguageCode,
-            value: profileLanguageCode,
-            lastUpdated: UserSettingTimestamp.current()
+            value: language.rawValue,
+            lastUpdated: timestamp
         )
-        cloud.set(profileLanguageCode: profileLanguageCode)
+        cloud.set(profileLanguageCode: language.rawValue, timestamp: Int(timestamp.timeIntervalSince1970))
             .on(success: { profileLanguageCode in
                 promise.succeed(value: profileLanguageCode)
             }, failure: { error in

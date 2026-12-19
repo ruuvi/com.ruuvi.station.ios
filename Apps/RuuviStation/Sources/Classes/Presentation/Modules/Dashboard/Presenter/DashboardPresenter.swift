@@ -180,6 +180,14 @@ extension DashboardPresenter: DashboardViewOutput {
         openCardView(for: snapshot, sensor: sensor, showCharts: showCharts)
     }
 
+    func canOpenSensorCard(for snapshot: RuuviTagCardSnapshot) -> Bool {
+        coordinatorSensor(for: snapshot) != nil
+    }
+
+    func viewDidTriggerOpenSensorCard(for snapshot: RuuviTagCardSnapshot, activeMenu: CardsMenuType) {
+        openCardView(for: snapshot, activeMenu: activeMenu)
+    }
+
     func viewDidTriggerDashboardCard(for snapshot: RuuviTagCardSnapshot) {
         if settingsService.showFullSensorCardOnDashboardTap() {
             viewDidTriggerOpenCardImageView(for: snapshot)
@@ -784,7 +792,7 @@ extension DashboardPresenter: SignInBenefitsModuleOutput {
 
         module.dismiss { [weak self] in
             AppUtility.lockOrientation(.all)
-            self?.view?.showMarketingConsentPromptIfNeeded()
+            self?.view?.showAccountPromptsIfNeeded()
         }
     }
 

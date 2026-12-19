@@ -30,6 +30,7 @@ final class RuuviLocalSettingsUserDefaultsTests: XCTestCase {
         "SettingsUserDefaults.pushAlertDisabled",
         "SettingsUserDefaults.marketingPreference",
         "SettingsUserDefaults.cardToOpenFromWidgetKey",
+        "SettingsUserDefaults.cloudProfileLanguageCode",
     ]
 
     override func tearDown() {
@@ -83,6 +84,17 @@ final class RuuviLocalSettingsUserDefaultsTests: XCTestCase {
         XCTAssertNil(settings.cloudProfileLanguageCode)
         XCTAssertEqual(settings.saveHeartbeatsIntervalMinutes, 42)
         XCTAssertEqual(settings.appOpenedCount, 1)
+    }
+
+    func testProfileLanguageAndWidgetSensorUseSeparatePreferences() {
+        let settings = RuuviLocalSettingsUserDefaults()
+        let sensor = "AA:BB:CC:DD:EE:FF"
+
+        settings.cloudProfileLanguageCode = "fi"
+        settings.setCardToOpenFromWidget(for: sensor)
+
+        XCTAssertEqual(settings.cloudProfileLanguageCode, "fi")
+        XCTAssertEqual(settings.cardToOpenFromWidget(), sensor)
     }
 
     func testResetCloudProfileSettingsDoesNotBroadcastPreferenceChanges() {

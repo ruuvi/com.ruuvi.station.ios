@@ -3,6 +3,13 @@ import RuuviCloud
 import RuuviLocal
 import RuuviOntology
 
+extension Language {
+    static func normalizedProfileCode(_ value: String) -> String {
+        // Keep unknown profile values intact so they don't imply an English preference.
+        Language(localeTag: value)?.rawValue ?? value
+    }
+}
+
 extension RuuviCloudApiSetting {
     var key: String {
         rawValue
@@ -340,7 +347,8 @@ extension RuuviCloudApiSetting {
                 settings.marketingPreference = $0
             }
         case .profileLanguageCode:
-            return update(settings.cloudProfileLanguageCode, Optional(value)) {
+            let code = Language.normalizedProfileCode(value)
+            return update(settings.cloudProfileLanguageCode, Optional(code)) {
                 settings.cloudProfileLanguageCode = $0
             }
         case .dashboardSensorOrder:

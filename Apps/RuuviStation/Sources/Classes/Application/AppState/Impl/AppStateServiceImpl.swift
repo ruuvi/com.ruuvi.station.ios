@@ -20,6 +20,7 @@ class AppStateServiceImpl: AppStateService {
     var localSyncState: RuuviLocalSyncState!
     var userPropertiesService: RuuviAnalytics!
     var universalLinkCoordinator: UniversalLinkCoordinator!
+    var pendingSensorCard: UniversalLinkPendingSensorCard { universalLinkCoordinator.pendingSensorCard }
 
     private var authWillLogoutToken: NSObjectProtocol?
     private var authLogoutCompletionToken: NSObjectProtocol?
@@ -84,6 +85,7 @@ class AppStateServiceImpl: AppStateService {
         if let cardToOpen = settings.cardToOpenFromWidget() {
             universalLinkCoordinator.processWidgetLink(macId: cardToOpen)
         }
+        universalLinkCoordinator.processPendingSensorCardLink()
     }
 
     func applicationDidEnterBackground(_: UIApplication) {

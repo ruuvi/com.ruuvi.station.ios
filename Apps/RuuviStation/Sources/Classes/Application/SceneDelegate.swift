@@ -1,6 +1,8 @@
 import RuuviAnalytics
 import RuuviLocal
 import RuuviLocalization
+import RuuviOntology
+import RuuviService
 import RuuviUser
 import UIKit
 
@@ -8,11 +10,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     private var appRouter: AppRouter?
+    private var languageObservers: [NSObjectProtocol] = []
+    private let languagePrompt = ProfileLanguagePrompt()
     private let deviceClockSnackbar = SnackbarPresenter(duration: 8)
     private var deviceClockCheckTask: Task<Void, Never>?
 
     private var appDelegate: AppDelegate? {
         UIApplication.shared.delegate as? AppDelegate
+    }
+
+    deinit {
+        languageObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     func scene(
@@ -27,18 +35,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         beginMeasurementFreshnessSession()
 
-        let appRouter = AppRouter()
-        appRouter.settings = settings
-        appRouter.ruuviAnalytics = resolver.resolve(RuuviAnalytics.self)
-
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = appRouter.viewController
         window.overrideUserInterfaceStyle = settings?.theme.uiInterfaceStyle ?? .unspecified
+        self.window = window
+        installRootController()
         window.makeKeyAndVisible()
 
-        self.window = window
-        self.appRouter = appRouter
-
+        languageObservers.forEach(NotificationCenter.default.removeObserver)
+        let center = NotificationCenter.default
+        languageObservers = [
+            center.addObserver(forName: .CloudProfileLanguageDidChange, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showLanguagePromptIfNeeded() }
+            },
+            center.addObserver(forName: .RuuviAuthServiceDidLogout, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.languagePrompt.reset() }
+            },
+        ]
         handleConnectionOptions(connectionOptions)
     }
 
@@ -52,6 +64,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         appDelegate?.appStateService.applicationDidBecomeActive(UIApplication.shared)
         appDelegate?.refreshPushRegistration()
         checkDeviceClock(in: scene)
+        DispatchQueue.main.async { [weak self] in self?.showLanguagePromptIfNeeded() }
     }
 
     func sceneWillResignActive(_: UIScene) {
@@ -76,6 +89,30 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 extension SceneDelegate {
+    var isRoutingSensorCard: Bool {
+        appDelegate?.appStateService.pendingSensorCard.current() != nil
+    }
+
+    func showLanguagePromptIfNeeded() {
+        guard let delegate = appDelegate, let window,
+              window.windowScene?.activationState == .foregroundActive,
+              let presenter = window.rootViewController else { return }
+
+        // A cold-start link may still be waiting for the sensor to sync.
+        let pending = delegate.appStateService.pendingSensorCard
+        if pending.deferIfPending({ [weak self] in self?.retryAccountPrompts() }) { return }
+        if let transition = presenter.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+               DispatchQueue.main.async { self?.showLanguagePromptIfNeeded() }
+           }) { return }
+
+        languagePrompt.presentIfNeeded(
+            profile: profileLanguage,
+            device: delegate.deviceAppLanguage,
+            from: presenter
+        )
+    }
+
     /// The warning is app-wide, so it is hosted on the window. The top-most screen can be
     /// narrower than the window (the side menu), which would squeeze the message into it.
     func showDeviceClockWarning() {
@@ -89,6 +126,30 @@ extension SceneDelegate {
 }
 
 private extension SceneDelegate {
+    func retryAccountPrompts() {
+        let navigation = window?.rootViewController as? UINavigationController
+        if let dashboard = navigation?.topViewController as? DashboardViewController {
+            dashboard.showAccountPromptsIfNeeded()
+        } else {
+            showLanguagePromptIfNeeded()
+        }
+    }
+
+    func installRootController() {
+        let resolver = AppAssembly.shared.assembler.resolver
+        let router = AppRouter()
+        router.settings = appDelegate?.settings ?? resolver.resolve(RuuviLocalSettings.self)
+        router.ruuviAnalytics = resolver.resolve(RuuviAnalytics.self)
+        window?.rootViewController = router.viewController
+        appRouter = router
+    }
+
+    var profileLanguage: Language? {
+        let user = AppAssembly.shared.assembler.resolver.resolve(RuuviUser.self)
+        guard user?.isAuthorized == true else { return nil }
+        return Language(localeTag: appDelegate?.settings.cloudProfileLanguageCode)
+    }
+
     func checkDeviceClock(in scene: UIScene) {
         guard deviceClockCheckTask == nil else { return }
         deviceClockCheckTask = Task { [weak self, weak scene] in

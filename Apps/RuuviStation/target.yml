@@ -68,6 +68,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortrait]
         UILaunchStoryboardName: LaunchScreen
+        UIPrefersShowingLanguageSettings: true
         BGTaskSchedulerPermittedIdentifiers: [com.ruuvi.station.BackgroundProcessServiceiOS13.dataPruning]
         FirebaseMessagingAutoInitEnabled: false
         LSApplicationQueriesSchemes: [https, http, mailto]
@@ -227,6 +228,16 @@ targets:
       - path: Tests/Unit/SignIn
     dependencies:
       - target: station
+      - target: RuuviCloud
+        embed: false
+      - target: RuuviLocal
+        embed: false
+      - target: RuuviOntology
+        embed: false
+      - target: RuuviPresenters
+        embed: false
+      - target: RuuviService
+        embed: false
       - target: RuuviUser
         embed: false
     settings:
@@ -288,6 +299,22 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
 
+  station.universalLinkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Unit/UniversalLinks
+    dependencies:
+      - target: station
+      - target: RuuviLocal
+        embed: false
+      - target: RuuviOntology
+        embed: false
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/station.app/station"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   RuuviGraphSyncControlTests:
     build:
@@ -313,3 +340,4 @@ schemes:
         - station.marketingConsentTests
         - station.measurementFreshnessTests
         - station.signInTests
+        - station.universalLinkTests

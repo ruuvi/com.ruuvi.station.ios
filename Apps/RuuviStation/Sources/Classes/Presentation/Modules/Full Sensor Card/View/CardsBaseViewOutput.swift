@@ -2,6 +2,7 @@ import Foundation
 import RuuviOntology
 
 protocol CardsBaseViewOutput: AnyObject {
+    var requiresSyncAbortConfirmation: Bool { get }
     func appWillMoveToForeground()
     func viewWillAppear()
     func viewDidChangeTab(_ tab: CardsMenuType)

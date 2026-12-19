@@ -70,8 +70,37 @@ final class RuuviLocalSettingsUserDefaults: RuuviLocalSettings {
 
     private let languageUDKey = "SettingsUserDegaults.languageUDKey"
 
-    @UserDefault("SettingsUserDefaults.cardToOpenFromWidgetKey", defaultValue: nil)
-    var cloudProfileLanguageCode: String?
+    private let cloudProfileLanguageKey = "SettingsUserDefaults.cloudProfileLanguageCode"
+    // All settings instances use the same UserDefaults key.
+    private static let profileLanguageLock = NSLock()
+
+    var cloudProfileLanguageCode: String? {
+        get { UserDefaults.standard.string(forKey: cloudProfileLanguageKey) }
+        set { _ = updateProfileLanguage(newValue) { _ in true } }
+    }
+
+    func setCloudProfileLanguageCode(_ code: String, ifCurrent expected: String?) -> Bool {
+        updateProfileLanguage(code) { $0 == expected }
+    }
+
+    private func updateProfileLanguage(_ code: String?, when accepts: (String?) -> Bool) -> Bool {
+        Self.profileLanguageLock.lock()
+        let current = cloudProfileLanguageCode
+        let accepted = accepts(current)
+        let changed = accepted && current != code
+        if changed, let code {
+            UserDefaults.standard.set(code, forKey: cloudProfileLanguageKey)
+        } else if changed {
+            UserDefaults.standard.removeObject(forKey: cloudProfileLanguageKey)
+        }
+        Self.profileLanguageLock.unlock()
+
+        // Observers may synchronously hop to the main queue and read the new value.
+        if changed {
+            NotificationCenter.default.post(name: .CloudProfileLanguageDidChange, object: self)
+        }
+        return accepted
+    }
 
     var humidityUnit: HumidityUnit {
         get {
@@ -1053,6 +1082,9 @@ final class RuuviLocalSettingsUserDefaults: RuuviLocalSettings {
         ]
 
         keys.forEach(UserDefaults.standard.removeObject(forKey:))
+        Self.profileLanguageLock.withLock {
+            UserDefaults.standard.removeObject(forKey: cloudProfileLanguageKey)
+        }
     }
 
     private func measurementAccuracy(

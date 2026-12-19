@@ -10,6 +10,7 @@ public extension Notification.Name {
     static let PressureUnitDidChange = Notification.Name("Settings.PressureUnitDidChange")
     static let PressureUnitAccuracyChange = Notification.Name("Settings.PressureUnitAccuracyChange")
     static let LanguageDidChange = Notification.Name("LanguageDidChange")
+    static let CloudProfileLanguageDidChange = Notification.Name("Settings.CloudProfileLanguageDidChange")
     static let isAdvertisementDaemonOnDidChange = Notification.Name("isAdvertisementDaemonOnDidChange")
     static let DownsampleOnDidChange = Notification.Name("DownsampleOnDidChange")
     static let ChartDurationHourDidChange = Notification.Name("ChartDurationHourDidChange")
@@ -70,6 +71,8 @@ public protocol RuuviLocalSettings: AnyObject {
     var tagChartsLandscapeSwipeInstructionWasShown: Bool { get set }
     var language: Language { get set }
     var cloudProfileLanguageCode: String? { get set }
+    /// Returns false if the profile language changed while the sync was in flight.
+    func setCloudProfileLanguageCode(_ code: String, ifCurrent expected: String?) -> Bool
     var isAdvertisementDaemonOn: Bool { get set }
     var advertisementDaemonIntervalMinutes: Int { get set }
     var connectionTimeout: TimeInterval { get set }

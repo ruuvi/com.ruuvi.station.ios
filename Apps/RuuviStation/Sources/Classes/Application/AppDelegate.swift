@@ -16,6 +16,7 @@ import RuuviMigration
 import RuuviNotification
 import RuuviOntology
 import RuuviService
+import RuuviUser
 import UserNotifications
 
 @main
@@ -28,6 +29,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var settings: RuuviLocalSettings!
     var orientationLock = UIInterfaceOrientationMask.allButUpsideDown
 
+    // Only an actual change in iOS Settings should update the cloud profile.
+    private let deviceAppLanguageKey = "RuuviStation.lastDeviceAppLanguage"
+
+    var deviceAppLanguage: Language {
+        Language(localeTag: Bundle.main.preferredLocalizations.first) ?? .english
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -35,9 +43,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         #if DEBUG || ALPHA
         CloudHistoryDiagnostics.shared.setEnabled(true)
         #endif
+        // Clear the persisted language override from builds that followed the profile.
+        RuuviLocalization.useProfileLanguage(nil)
         let r = AppAssembly.shared.assembler.resolver
         settings = r.resolve(RuuviLocalSettings.self)
-        setPreferrerdLanguage()
+        let authorized = r.resolve(RuuviUser.self)?.isAuthorized == true
+        let profile = authorized ? Language(localeTag: settings.cloudProfileLanguageCode) : nil
+        let deviceLanguage = deviceAppLanguage
+        let previousDeviceLanguage = Language(localeTag: UserDefaults.standard.string(forKey: deviceAppLanguageKey))
+        let deviceLanguageChanged = authorized && previousDeviceLanguage.map { $0 != deviceLanguage } == true
+        if settings.language != deviceLanguage {
+            settings.language = deviceLanguage
+        }
 
         FirebaseApp.configure()
         #if DEBUG || ALPHA
@@ -67,6 +84,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         r.resolve(RuuviMigrationFactory.self)?
             .createAllOrdered()
             .forEach { $0.migrateIfNeeded() }
+
+        if deviceLanguageChanged && profile != deviceLanguage {
+            r.resolve(RuuviServiceAppSettings.self)?.set(profileLanguageCode: deviceLanguage.rawValue)
+        }
+        UserDefaults.standard.set(deviceLanguage.rawValue, forKey: deviceAppLanguageKey)
 
         appStateService = r.resolve(AppStateService.self)
         appStateService.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -166,17 +188,6 @@ extension AppDelegate: MessagingDelegate {
             language: settings.language,
             sound: settings.alertSound
         )
-    }
-
-    fileprivate func setPreferrerdLanguage() {
-        if let languageCode = Bundle.main.preferredLocalizations.first,
-           let language = Language(rawValue: languageCode) {
-            if settings.language != language {
-                settings.language = language
-            }
-        } else {
-            settings.language = .english
-        }
     }
 }
 
