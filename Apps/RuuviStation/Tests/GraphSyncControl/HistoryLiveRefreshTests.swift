@@ -398,3 +398,65 @@ private actor DelayedUploadHistorySource {
             .sorted(by: >).map { .init(timestamp: $0, data: "00", rssi: nil) })
     }
 }
+
+
+extension HistoryLiveRefreshTests {
+    func testReturningToCompleteDetailCancelsPendingPanAndRestoresIdleState() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = LiveRefreshSource()
+        var publications = 0
+        var progress: Double?
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "return-detail" },
+            cache: .init(directory: root), callbacks: .init(changed: { _, _ in publications += 1 },
+                progress: { progress = $0 }, failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }),
+            clock: { Date(timeIntervalSince1970: 1_800_000_000) })
+        defer { loader.stop(clear: true) }
+        loader.start(sensor: "AA:BB:CC:DD:EE:FF", hours: 10 * 24, metrics: [.temperature],
+            selected: 100...10000, decode: { _, _ in [.temperature: 20] })
+        await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        loader.move(to: 500...2000)
+        await waitForSyncRefresh { loader.viewport?.hasCompleteVisibleDetail == true }
+        let ready = publications
+        loader.move(to: 5000...6500)
+        XCTAssertNotNil(loader.viewport?.pending)
+        loader.move(to: 500...2000) // Return before the debounced replacement publishes.
+        XCTAssertNil(loader.viewport?.pending)
+        XCTAssertTrue(loader.viewport?.hasCompleteVisibleDetail == true)
+        XCTAssertFalse(loader.viewport?.historyLoading ?? true)
+        XCTAssertNil(progress)
+        XCTAssertGreaterThan(publications, ready, "The retained complete graph must publish its restored idle state")
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(loader.viewport?.visible, .init(since: 500, until: 2000))
+    }
+
+    func testQuickSensorReturnReusesRecentHourButOlderReturnRevalidatesIt() async throws {
+        var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let end = Int64(now.timeIntervalSince1970) - 600
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = LiveRefreshSource()
+        let loader = PaginatedCloudGraphLoader(load: { await source.load($0) }, scope: { "reopening" },
+            cache: .init(directory: root), callbacks: .init(changed: { _, _ in }, progress: { _ in },
+                failed: { error, _ in XCTFail("Unexpected \(error)") }, isVisible: { true }), clock: { now })
+        defer { loader.stop(clear: true) }
+        func open(_ sensor: String) async {
+            loader.start(sensor: sensor, hours: 1, metrics: [.temperature], selected: (end - 1800)...end,
+                decode: { _, _ in [.temperature: 20] })
+            await waitForSyncRefresh { loader.viewport?.historyLoading == false }
+        }
+        await open("AA:BB:CC:DD:EE:01")
+        await open("AA:BB:CC:DD:EE:02")
+        await source.reset()
+        await open("AA:BB:CC:DD:EE:01")
+        let quick = await source.requests
+        XCTAssertTrue(quick.isEmpty)
+        now = now.addingTimeInterval(61)
+        await open("AA:BB:CC:DD:EE:02")
+        await source.reset()
+        await open("AA:BB:CC:DD:EE:01")
+        let aged = await source.requests
+        XCTAssertFalse(aged.isEmpty, "Late gateway uploads must still be found")
+        XCTAssertTrue(aged.allSatisfy { $0.since >= Int64(now.timeIntervalSince1970) - 3600 })
+    }
+}

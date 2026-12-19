@@ -88,7 +88,7 @@ final class PaginatedCloudGraphLoader {
         } else { retained = nil }
         stop(clear: true)
         self.selected = selected
-        refreshPolicy = .init(recentHours: 1, now: clock())
+        refreshPolicy = .reopening(now: clock())
         decoderRevision = revision
         currentScope = scope
         let until = retained?.timeline.until ?? Int64(clock().timeIntervalSince1970)
@@ -213,6 +213,10 @@ final class PaginatedCloudGraphLoader {
             return
         }
         overviewTask?.cancel(); overviewTask = nil
+        if viewport.hasCompleteVisibleDetail {
+            if previous != nil || !detailComplete { restoreCompletedDetail(viewport) }
+            return
+        }
         prepareContext()
         guard !interactionActive, let request, let query else { return }
         do {
@@ -382,6 +386,19 @@ final class PaginatedCloudGraphLoader {
 }
 
 private extension PaginatedCloudGraphLoader {
+    func restoreCompletedDetail(_ retained: CloudGraphViewport) {
+        var viewport = retained
+        detailComplete = true
+        viewport.historyLoading = false
+        viewport.historyFailed = false
+        self.viewport = viewport
+        progress(nil)
+        if interactionActive { pendingDisplay = true } else { changed(viewport, true) }
+        if timer?.isValid != true { scheduleRefresh() }
+        prepareContext(network: !interactionActive)
+    }
+
+
     func scheduleRefresh(after seconds: TimeInterval = 60) {
         timer?.invalidate()
         if let selected, selected.upperBound < Int64(Date().timeIntervalSince1970) - 300 { return }

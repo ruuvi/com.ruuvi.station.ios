@@ -40,6 +40,8 @@ class CardsGraphPresenter: NSObject {
     private var graphInteractionActive = false
     private var customHistory: ClosedRange<Int64>?
     private var historyExportTask: Task<Void, Never>?
+    private var legacyExportID: UUID?
+    private var legacyExportCancelled = false
     private var isExportingHistory = false {
         didSet { view?.setExportInProgress(isExportingHistory) }
     }
@@ -227,7 +229,7 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
         let previousHistoryDays = configuredHistoryDays
         configuredHistoryDays = snapshot.ownership.maxHistoryDays
         if previousId != snapshot.id {
-            historyExportTask?.cancel()
+            cancelHistoryExport()
             cloudGraph.stop(clear: true)
             customHistory = nil
         }
@@ -236,7 +238,7 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
         self.sensorSettings = settings
         view?.setCloudHistoryLimit(hours: usesCloudSummaries ? historyLimitHours : nil)
         if previousId == snapshot.id, previousHistoryDays != snapshot.ownership.maxHistoryDays {
-            historyExportTask?.cancel()
+            cancelHistoryExport()
             cloudGraph.stop(clear: true)
             reloadChartsData(shouldSyncFromCloud: false)
         }
@@ -272,7 +274,7 @@ extension CardsGraphPresenter: CardsGraphPresenterInput {
     }
 
     func stop() {
-        historyExportTask?.cancel()
+        cancelHistoryExport()
         cloudGraph.stop()
         cancelScheduledAutoGattSync()
     }
@@ -548,42 +550,49 @@ extension CardsGraphPresenter: CardsGraphViewOutput {
     }
 
     func viewDidTapOnExportCSV() {
-        if usesCloudSummaries { exportCloudHistory(xlsx: false); return }
-        guard !isExportingHistory, let ruuviTag = sensor else { return }
-        isExportingHistory = true
-        exportService.csvLog(
-            for: ruuviTag.id,
-            version: ruuviTag.version,
-            settings: sensorSettings
-        )
-        .on(success: { [weak self] url in
-            self?.isExportingHistory = false
-            self?.view?.showExportSheet(with: url)
-        }, failure: { [weak self] error in
-            self?.isExportingHistory = false
-            self?.errorPresenter.present(error: error)
-        }, completion: { [weak self] in
-            self?.isExportingHistory = false
-        })
+        if usesCloudSummaries { exportCloudHistory(xlsx: false) } else { exportLocalHistory(xlsx: false) }
     }
 
     func viewDidTapOnExportXLSX() {
-        if usesCloudSummaries { exportCloudHistory(xlsx: true); return }
+        if usesCloudSummaries { exportCloudHistory(xlsx: true) } else { exportLocalHistory(xlsx: true) }
+    }
+
+    private func cancelHistoryExport() {
+        historyExportTask?.cancel()
+        // The legacy Future cannot cancel its writer. Keep exports serialized until it
+        // finishes: two legacy files can otherwise have the same second-based filename.
+        if legacyExportID != nil { legacyExportCancelled = true }
+    }
+
+    private func exportLocalHistory(xlsx: Bool) {
         guard !isExportingHistory, let ruuviTag = sensor else { return }
+        let id = UUID()
+        legacyExportID = id
+        legacyExportCancelled = false
         isExportingHistory = true
-        exportService.xlsxLog(
-            for: ruuviTag.id,
-            version: ruuviTag.version,
-            settings: sensorSettings
-        )
-        .on(success: { [weak self] url in
-            self?.isExportingHistory = false
-            self?.view?.showExportSheet(with: url)
+        let result = xlsx
+            ? exportService.xlsxLog(for: ruuviTag.id, version: ruuviTag.version, settings: sensorSettings)
+            : exportService.csvLog(for: ruuviTag.id, version: ruuviTag.version, settings: sensorSettings)
+        result.on(success: { [weak self] url in
+            guard let self, self.legacyExportID == id else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.legacyExportID = nil
+            self.isExportingHistory = false
+            guard !self.legacyExportCancelled, self.sensor?.id == ruuviTag.id,
+                  self.view?.graphIsVisibleForUser == true else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.view?.showExportSheet(with: url)
         }, failure: { [weak self] error in
-            self?.isExportingHistory = false
-            self?.errorPresenter.present(error: error)
-        }, completion: { [weak self] in
-            self?.isExportingHistory = false
+            guard let self, self.legacyExportID == id else { return }
+            self.legacyExportID = nil
+            self.isExportingHistory = false
+            guard !self.legacyExportCancelled, self.sensor?.id == ruuviTag.id,
+                  self.view?.graphIsVisibleForUser == true else { return }
+            self.errorPresenter.present(error: error)
         })
     }
 
@@ -1206,7 +1215,7 @@ extension CardsGraphPresenter {
         backgroundToken = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.historyExportTask?.cancel()
+            self?.cancelHistoryExport()
             self?.cloudGraph.stop()
         }
         graphForegroundToken = NotificationCenter.default.addObserver(
@@ -1765,7 +1774,7 @@ extension CardsGraphPresenter {
                 try CloudHistoryRecordExporter.validateForSharing(url) {
                     try Task.checkCancellation()
                     guard cloud.historyCacheScope == scope else { throw CloudGraphError.unauthorized }
-                    guard self?.view != nil else { throw CancellationError() }
+                    guard self?.sensor?.id == sensor.id, self?.view?.graphIsVisibleForUser == true else { throw CancellationError() }
                 }
                 self?.isExportingHistory = false
                 self?.view?.showExportSheet(with: url)

@@ -24,6 +24,7 @@ public struct CloudGraphViewport: Sendable {
     private var detailWindow: Window?
     public var timeline: Window { Window(since: overview.since, until: overview.until) }
     public var isZoomed: Bool { visible != timeline }
+    public var hasCompleteVisibleDetail: Bool { pending == nil && detail != nil && detailWindow == visible }
 
     public init(overview: CloudGraphSeries) {
         self.overview = overview

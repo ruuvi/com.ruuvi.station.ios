@@ -6,9 +6,66 @@ import RuuviOntology
 import RuuviService
 import Swinject
 import XCTest
+import Future
+import RuuviPresenters
+import RuuviReactor
+import RuuviLocal
+import BTKit
+import UIKit
 
 @MainActor
 final class HistoryExportTests: XCTestCase {
+    func testLegacyCSVAndXLSXCompletionsAreDiscardedAfterLeavingOrSwitchingSensors() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unrelated = root.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: unrelated)
+        for xlsx in [false, true] {
+            let service = DeferredGraphExport()
+            let presenter = makeLegacyPresenter(exporter: service)
+            func configure(_ address: String) {
+                let sensor = RuuviTagSensorStruct(version: 5, firmwareVersion: nil, luid: nil,
+                    macId: MACIdentifierStruct(value: address), serviceUUID: nil, isConnectable: false,
+                    name: "Synthetic export", isClaimed: false, isOwner: true, owner: nil, ownersPlan: nil,
+                    isCloudSensor: false, canShare: false, sharedTo: [], maxHistoryDays: nil).any
+                let snapshot = RuuviTagCardSnapshot(id: sensor.id,
+                    identifierData: .init(luid: nil, mac: sensor.macId, serviceUUID: nil), lastUpdated: nil)
+                presenter.configure(with: snapshot, sensor: sensor, settings: nil)
+            }
+            configure("FA:00:00:00:00:01")
+            if xlsx { presenter.viewDidTapOnExportXLSX() } else { presenter.viewDidTapOnExportCSV() }
+            XCTAssertEqual(service.pending.count, 1)
+            configure("FA:00:00:00:00:02")
+            configure("FA:00:00:00:00:01") // Identity alone must not resurrect an obsolete export.
+            if xlsx { presenter.viewDidTapOnExportXLSX() } else { presenter.viewDidTapOnExportCSV() }
+            XCTAssertEqual(service.pending.count, 1, "A non-cancellable legacy writer must finish before another starts")
+            let stale = root.appendingPathComponent(xlsx ? "stale.xlsx" : "stale.csv")
+            try Data("synthetic".utf8).write(to: stale)
+            service.pending[0].succeed(value: stale)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path), "Legacy exports do not own their parent directory")
+            if xlsx { presenter.viewDidTapOnExportXLSX() } else { presenter.viewDidTapOnExportCSV() }
+            XCTAssertEqual(service.pending.count, 2)
+            presenter.stop()
+            try Data("synthetic".utf8).write(to: stale)
+            service.pending[1].succeed(value: stale)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        }
+    }
+
+    private func makeLegacyPresenter(exporter: RuuviServiceExport) -> CardsGraphPresenter {
+        let r = AppAssembly.shared.assembler.resolver
+        return CardsGraphPresenter(errorPresenter: r.resolve(ErrorPresenter.self)!,
+            settings: r.resolve(RuuviLocalSettings.self)!, foreground: r.resolve(BTForeground.self)!,
+            ruuviReactor: r.resolve(RuuviReactor.self)!, activityPresenter: r.resolve(ActivityPresenter.self)!,
+            alertPresenter: r.resolve(AlertPresenter.self)!, measurementService: r.resolve(RuuviServiceMeasurement.self)!,
+            exportService: exporter, alertService: r.resolve(RuuviServiceAlert.self)!,
+            background: r.resolve(BTBackground.self)!, flags: r.resolve(RuuviLocalFlags.self)!)
+    }
+
     func testCompletedExportIsRemovedIfSharingIsCancelledOrUnauthorized() async throws {
         let exporter = try XCTUnwrap(AppAssembly.shared.assembler.resolver.resolve(RuuviServiceExport.self) as? RuuviServiceHistoryExport)
         for error: Error in [CancellationError(), CocoaError(.fileReadNoPermission)] {
@@ -137,5 +194,18 @@ final class HistoryExportTests: XCTestCase {
             measurementSequenceNumber: nil, txPower: nil, pm1: nil, pm25: nil, pm4: nil, pm10: nil,
             co2: nil, voc: nil, nox: nil, luminance: nil, dbaInstant: nil, dbaAvg: nil, dbaPeak: nil,
             temperatureOffset: 0, humidityOffset: 0, pressureOffset: 0)
+    }
+}
+
+
+private final class DeferredGraphExport: RuuviServiceExport {
+    var pending: [Promise<URL, RuuviServiceError>] = []
+    func csvLog(for uuid: String, version: Int, settings: SensorSettings?) -> Future<URL, RuuviServiceError> {
+        let promise = Promise<URL, RuuviServiceError>()
+        pending.append(promise)
+        return promise.future
+    }
+    func xlsxLog(for uuid: String, version: Int, settings: SensorSettings?) -> Future<URL, RuuviServiceError> {
+        csvLog(for: uuid, version: version, settings: settings)
     }
 }

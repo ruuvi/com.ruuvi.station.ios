@@ -41,6 +41,10 @@ public enum CloudHistoryStream {
             value.networkSince = start
             return value
         }
+        /// Quick returns reuse recently verified pages; older pages still catch delayed uploads.
+        public static func reopening(now: Date) -> Refresh {
+            Refresh(since: max(0, Int64(now.timeIntervalSince1970) - 3600), started: now.addingTimeInterval(-60))
+        }
         public let since: Int64
         public let started: Date
         public var networkSince: Int64?
