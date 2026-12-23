@@ -1,8 +1,7 @@
-- Ajout de la navigation par balayage entre les vues complètes des cartes des capteurs
-- Ajout de la synchronisation automatique de l’historique des capteurs Ruuvi Air à proximité à l’ouverture de l’application
-- Amélioration des indicateurs d’alerte, des plages d’alerte dans les graphiques et des actions des notifications
-- Correction des valeurs de VOC et de NOx de Ruuvi Air
-- Amélioration de la synchronisation Cloud des valeurs d’offset des capteurs et des paramètres d’unités
-- Correction des valeurs obsolètes des widgets et des informations incorrectes sur la dernière mise à jour
-- Amélioration de la disposition des cartes des capteurs et de l’affichage des noms des capteurs et des libellés des mesures
-- Autres corrections de bugs mineurs et améliorations
+- Les alertes Cloud peuvent désormais être désactivées directement depuis les notifications
+- Ajout d’icônes d’avertissement pour les mesures obsolètes sur le tableau de bord et les cartes des capteurs
+- Amélioration de l’affichage des alertes Cloud signalant un capteur hors ligne
+- Les notifications d’alertes Cloud s’affichent désormais dans la langue de l’application
+- Clarification des messages d’erreur pour les codes de connexion invalides ou expirés
+- Ajout d’un avertissement lorsque l’horloge de l’appareil est mal réglée
+- Correction d’un problème qui permettait à d’anciennes images de capteurs stockées sur l’appareil de remplacer des images plus récentes dans le Cloud
