@@ -1,8 +1,7 @@
-- Lade till möjlighet att svepa mellan sensorkortens fullständiga vyer
-- Lade till automatisk synkronisering av historik för Ruuvi Air-sensorer i närheten när appen öppnas
-- Förbättrade larmindikatorer, larmintervall i diagram och åtgärder i aviseringar
-- Korrigerade VOC- och NOx-värden för Ruuvi Air
-- Förbättrade molnsynkroniseringen av sensorernas offsetvärden och enhetsinställningar
-- Åtgärdade inaktuella widgetvärden och felaktig information om den senaste uppdateringen
-- Förbättrade sensorkortens layout samt visningen av sensornamn och mätningsetiketter
-- Andra mindre buggfixar och förbättringar
+- Molnlarm kan nu stängas av direkt från aviseringar
+- Lade till varningssymboler för inaktuella mätvärden i översiktsvyn och på sensorkorten
+- Förbättrade visningen av molnlarm för sensorer som är offline
+- Aviseringar om molnlarm visas nu på samma språk som appen
+- Förtydligade felmeddelanden för ogiltiga och utgångna inloggningskoder
+- Lade till en varning när enhetens klocka går fel
+- Åtgärdade ett fel som kunde göra att äldre lokala sensorbilder ersatte nyare bilder i molnet

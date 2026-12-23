@@ -1,8 +1,7 @@
-- Navigation durch Wischen zwischen den vollständigen Sensorkartenansichten hinzugefügt
-- Automatische Synchronisierung der Verlaufsdaten von Ruuvi Air-Sensoren in der Nähe beim Öffnen der App hinzugefügt
-- Alarmanzeigen, Alarmbereiche in Diagrammen und Aktionen in Benachrichtigungen verbessert
-- VOC- und NOx-Messwerte von Ruuvi Air korrigiert
-- Cloud-Synchronisierung von Sensor-Offsets und Maßeinheiteneinstellungen verbessert
-- Veraltete Widget-Messwerte und falsche Angaben zur letzten Aktualisierung korrigiert
-- Layout der Sensorkarten sowie Darstellung von Sensornamen und Messwertbezeichnungen verbessert
-- Weitere kleinere Fehlerbehebungen und Verbesserungen
+- Cloud-Alarme lassen sich jetzt direkt über die Benachrichtigung deaktivieren
+- Warnsymbole für veraltete Messwerte auf dem Dashboard und auf Sensorkarten hinzugefügt
+- Anzeige von Cloud-Alarmen für Sensoren im Offline-Modus verbessert
+- Benachrichtigungen zu Cloud-Alarmen erscheinen jetzt in der Sprache der App
+- Fehlermeldungen für ungültige und abgelaufene Anmeldecodes verbessert
+- Warnung bei falsch eingestellter Gerätezeit hinzugefügt
+- Fehler behoben, durch den ältere lokale Sensorbilder neuere Bilder in der Cloud überschreiben konnten
