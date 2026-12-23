@@ -1,8 +1,7 @@
-- Added swipe navigation between full sensor cards
-- Added automatic history sync for nearby Ruuvi Air sensors when opening the app
-- Improved alert indicators, chart alert ranges, and notification actions
-- Fixed Ruuvi Air VOC and NOx readings
-- Improved cloud sync for sensor offsets and unit settings
-- Fixed outdated widget readings and incorrect last-updated information
-- Improved sensor card layouts, names, and measurement labels
-- Other minor bug fixes and improvements
+- Added an option to turn off cloud alerts directly from notifications
+- Added warning indicators for outdated measurements on the Dashboard and sensor cards
+- Improved visual indicators for cloud offline alerts
+- Cloud alert notifications now follow the app language
+- Improved error messages for invalid and expired sign-in codes
+- Added a warning when the device clock is incorrect
+- Fixed an issue where older local sensor images could overwrite newer cloud images
